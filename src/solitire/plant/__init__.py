@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from .aero import AeroCoefficients, AeroModel
 from .propulsion import PropulsionModel, PropulsionState
 from .state import TruthState, index_state, to_device, zeros_state
 from .vehicle import VehicleModel, VehicleParams
 
 __all__ = [
+    "AeroCoefficients",
+    "AeroModel",
     "PropulsionModel",
     "PropulsionState",
     "TruthState",

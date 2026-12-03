@@ -9,7 +9,6 @@
     "scale_height_m": 8500.0,
     "max_altitude_m": 140000.0
   },
-
   "wind": {
     "mean_speed_m_s": 10.0,
     "direction_deg": 45.0,
@@ -19,5 +18,390 @@
     "max_altitude_m": 20000.0,
     "log_profile": true,
     "seed": 0
+  },
+  "body": {
+    "reference_area_m2": 3.801327,
+    "base_drag_cd": 0.02,
+    "cp_offset_m": -1.5,
+    "cd_table": [
+      {
+        "mach": 0.0,
+        "alpha_deg": -10.0,
+        "beta_deg": -10.0,
+        "cd": 0.292309
+      },
+      {
+        "mach": 0.0,
+        "alpha_deg": -10.0,
+        "beta_deg": 0.0,
+        "cd": 0.216154
+      },
+      {
+        "mach": 0.0,
+        "alpha_deg": -10.0,
+        "beta_deg": 10.0,
+        "cd": 0.292309
+      },
+      {
+        "mach": 0.0,
+        "alpha_deg": 0.0,
+        "beta_deg": -10.0,
+        "cd": 0.216154
+      },
+      {
+        "mach": 0.0,
+        "alpha_deg": 0.0,
+        "beta_deg": 0.0,
+        "cd": 0.14
+      },
+      {
+        "mach": 0.0,
+        "alpha_deg": 0.0,
+        "beta_deg": 10.0,
+        "cd": 0.216154
+      },
+      {
+        "mach": 0.0,
+        "alpha_deg": 10.0,
+        "beta_deg": -10.0,
+        "cd": 0.292309
+      },
+      {
+        "mach": 0.0,
+        "alpha_deg": 10.0,
+        "beta_deg": 0.0,
+        "cd": 0.216154
+      },
+      {
+        "mach": 0.0,
+        "alpha_deg": 10.0,
+        "beta_deg": 10.0,
+        "cd": 0.292309
+      },
+      {
+        "mach": 0.6,
+        "alpha_deg": -10.0,
+        "beta_deg": -10.0,
+        "cd": 0.302309
+      },
+      {
+        "mach": 0.6,
+        "alpha_deg": -10.0,
+        "beta_deg": 0.0,
+        "cd": 0.226154
+      },
+      {
+        "mach": 0.6,
+        "alpha_deg": -10.0,
+        "beta_deg": 10.0,
+        "cd": 0.302309
+      },
+      {
+        "mach": 0.6,
+        "alpha_deg": 0.0,
+        "beta_deg": -10.0,
+        "cd": 0.226154
+      },
+      {
+        "mach": 0.6,
+        "alpha_deg": 0.0,
+        "beta_deg": 0.0,
+        "cd": 0.15
+      },
+      {
+        "mach": 0.6,
+        "alpha_deg": 0.0,
+        "beta_deg": 10.0,
+        "cd": 0.226154
+      },
+      {
+        "mach": 0.6,
+        "alpha_deg": 10.0,
+        "beta_deg": -10.0,
+        "cd": 0.302309
+      },
+      {
+        "mach": 0.6,
+        "alpha_deg": 10.0,
+        "beta_deg": 0.0,
+        "cd": 0.226154
+      },
+      {
+        "mach": 0.6,
+        "alpha_deg": 10.0,
+        "beta_deg": 10.0,
+        "cd": 0.302309
+      },
+      {
+        "mach": 0.9,
+        "alpha_deg": -10.0,
+        "beta_deg": -10.0,
+        "cd": 0.372309
+      },
+      {
+        "mach": 0.9,
+        "alpha_deg": -10.0,
+        "beta_deg": 0.0,
+        "cd": 0.296154
+      },
+      {
+        "mach": 0.9,
+        "alpha_deg": -10.0,
+        "beta_deg": 10.0,
+        "cd": 0.372309
+      },
+      {
+        "mach": 0.9,
+        "alpha_deg": 0.0,
+        "beta_deg": -10.0,
+        "cd": 0.296154
+      },
+      {
+        "mach": 0.9,
+        "alpha_deg": 0.0,
+        "beta_deg": 0.0,
+        "cd": 0.22
+      },
+      {
+        "mach": 0.9,
+        "alpha_deg": 0.0,
+        "beta_deg": 10.0,
+        "cd": 0.296154
+      },
+      {
+        "mach": 0.9,
+        "alpha_deg": 10.0,
+        "beta_deg": -10.0,
+        "cd": 0.372309
+      },
+      {
+        "mach": 0.9,
+        "alpha_deg": 10.0,
+        "beta_deg": 0.0,
+        "cd": 0.296154
+      },
+      {
+        "mach": 0.9,
+        "alpha_deg": 10.0,
+        "beta_deg": 10.0,
+        "cd": 0.372309
+      },
+      {
+        "mach": 1.0,
+        "alpha_deg": -10.0,
+        "beta_deg": -10.0,
+        "cd": 0.672309
+      },
+      {
+        "mach": 1.0,
+        "alpha_deg": -10.0,
+        "beta_deg": 0.0,
+        "cd": 0.596154
+      },
+      {
+        "mach": 1.0,
+        "alpha_deg": -10.0,
+        "beta_deg": 10.0,
+        "cd": 0.672309
+      },
+      {
+        "mach": 1.0,
+        "alpha_deg": 0.0,
+        "beta_deg": -10.0,
+        "cd": 0.596154
+      },
+      {
+        "mach": 1.0,
+        "alpha_deg": 0.0,
+        "beta_deg": 0.0,
+        "cd": 0.52
+      },
+      {
+        "mach": 1.0,
+        "alpha_deg": 0.0,
+        "beta_deg": 10.0,
+        "cd": 0.596154
+      },
+      {
+        "mach": 1.0,
+        "alpha_deg": 10.0,
+        "beta_deg": -10.0,
+        "cd": 0.672309
+      },
+      {
+        "mach": 1.0,
+        "alpha_deg": 10.0,
+        "beta_deg": 0.0,
+        "cd": 0.596154
+      },
+      {
+        "mach": 1.0,
+        "alpha_deg": 10.0,
+        "beta_deg": 10.0,
+        "cd": 0.672309
+      },
+      {
+        "mach": 1.15,
+        "alpha_deg": -10.0,
+        "beta_deg": -10.0,
+        "cd": 0.575736
+      },
+      {
+        "mach": 1.15,
+        "alpha_deg": -10.0,
+        "beta_deg": 0.0,
+        "cd": 0.497868
+      },
+      {
+        "mach": 1.15,
+        "alpha_deg": -10.0,
+        "beta_deg": 10.0,
+        "cd": 0.575736
+      },
+      {
+        "mach": 1.15,
+        "alpha_deg": 0.0,
+        "beta_deg": -10.0,
+        "cd": 0.497868
+      },
+      {
+        "mach": 1.15,
+        "alpha_deg": 0.0,
+        "beta_deg": 0.0,
+        "cd": 0.42
+      },
+      {
+        "mach": 1.15,
+        "alpha_deg": 0.0,
+        "beta_deg": 10.0,
+        "cd": 0.497868
+      },
+      {
+        "mach": 1.15,
+        "alpha_deg": 10.0,
+        "beta_deg": -10.0,
+        "cd": 0.575736
+      },
+      {
+        "mach": 1.15,
+        "alpha_deg": 10.0,
+        "beta_deg": 0.0,
+        "cd": 0.497868
+      },
+      {
+        "mach": 1.15,
+        "alpha_deg": 10.0,
+        "beta_deg": 10.0,
+        "cd": 0.575736
+      },
+      {
+        "mach": 1.5,
+        "alpha_deg": -10.0,
+        "beta_deg": -10.0,
+        "cd": 0.503732
+      },
+      {
+        "mach": 1.5,
+        "alpha_deg": -10.0,
+        "beta_deg": 0.0,
+        "cd": 0.421866
+      },
+      {
+        "mach": 1.5,
+        "alpha_deg": -10.0,
+        "beta_deg": 10.0,
+        "cd": 0.503732
+      },
+      {
+        "mach": 1.5,
+        "alpha_deg": 0.0,
+        "beta_deg": -10.0,
+        "cd": 0.421866
+      },
+      {
+        "mach": 1.5,
+        "alpha_deg": 0.0,
+        "beta_deg": 0.0,
+        "cd": 0.34
+      },
+      {
+        "mach": 1.5,
+        "alpha_deg": 0.0,
+        "beta_deg": 10.0,
+        "cd": 0.421866
+      },
+      {
+        "mach": 1.5,
+        "alpha_deg": 10.0,
+        "beta_deg": -10.0,
+        "cd": 0.503732
+      },
+      {
+        "mach": 1.5,
+        "alpha_deg": 10.0,
+        "beta_deg": 0.0,
+        "cd": 0.421866
+      },
+      {
+        "mach": 1.5,
+        "alpha_deg": 10.0,
+        "beta_deg": 10.0,
+        "cd": 0.503732
+      },
+      {
+        "mach": 2.5,
+        "alpha_deg": -10.0,
+        "beta_deg": -10.0,
+        "cd": 0.466578
+      },
+      {
+        "mach": 2.5,
+        "alpha_deg": -10.0,
+        "beta_deg": 0.0,
+        "cd": 0.373289
+      },
+      {
+        "mach": 2.5,
+        "alpha_deg": -10.0,
+        "beta_deg": 10.0,
+        "cd": 0.466578
+      },
+      {
+        "mach": 2.5,
+        "alpha_deg": 0.0,
+        "beta_deg": -10.0,
+        "cd": 0.373289
+      },
+      {
+        "mach": 2.5,
+        "alpha_deg": 0.0,
+        "beta_deg": 0.0,
+        "cd": 0.28
+      },
+      {
+        "mach": 2.5,
+        "alpha_deg": 0.0,
+        "beta_deg": 10.0,
+        "cd": 0.373289
+      },
+      {
+        "mach": 2.5,
+        "alpha_deg": 10.0,
+        "beta_deg": -10.0,
+        "cd": 0.466578
+      },
+      {
+        "mach": 2.5,
+        "alpha_deg": 10.0,
+        "beta_deg": 0.0,
+        "cd": 0.373289
+      },
+      {
+        "mach": 2.5,
+        "alpha_deg": 10.0,
+        "beta_deg": 10.0,
+        "cd": 0.466578
+      }
+    ]
   }
 }
