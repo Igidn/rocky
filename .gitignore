@@ -1,5 +1,42 @@
+# ---- Project-specific ----
 # Local research notes (not for distribution)
 SPEC.md
 
 # Notebook scratch space
 /notebooks/
+
+# Training and rendering outputs
+runs/
+outputs/
+wandb/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# ---- Packaging / build ----
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# ---- Virtual environments ----
+.venv/
+venv/
+env/
+
+# ---- Tooling caches ----
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ---- Coverage ----
+.coverage
+.coverage.*
+htmlcov/
+
+# ---- OS / editor ----
+.DS_Store
