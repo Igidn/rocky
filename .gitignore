@@ -1,7 +1,6 @@
-# ---- Project-specific ----
-# Local research notes (not for distribution)
-SPEC.md
 
+SPEC.md
+.docs/
 # Notebook scratch space
 /notebooks/
 
