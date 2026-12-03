@@ -1,0 +1,322 @@
+from __future__ import annotations
+
+import dataclasses
+import types
+import typing
+from dataclasses import dataclass, field
+
+__all__ = [
+    "AppConfig",
+    "AeroConfig",
+    "AtmosphereConfig",
+    "BodyAeroConfig",
+    "CdPoint",
+    "DispersionConfig",
+    "EnvConfig",
+    "GridFinConfig",
+    "GridFinPoint",
+    "MassPoint",
+    "NormalizationStats",
+    "ObsConfig",
+    "PhaseWindow",
+    "RewardConfig",
+    "RewardWeights",
+    "TerminationConfig",
+    "ThrustPoint",
+    "VehicleConfig",
+    "WindConfig",
+]
+
+
+def _is_dataclass_type(tp: object) -> bool:
+    return isinstance(tp, type) and dataclasses.is_dataclass(tp)
+
+
+def _convert(tp: object, value: object) -> object:
+    """Convert ``value`` to the annotated type ``tp``.
+
+    Unknown keys are dropped by :func:`build`, and nested dataclasses / lists /
+    dicts are converted recursively.  ``None`` passes through untouched so
+    optional sections can be omitted.
+    """
+    if value is None:
+        return None
+
+    origin = typing.get_origin(tp)
+
+    # Optional[T] / T | None -> unwrap the non-None arm.
+    if origin is typing.Union or origin is types.UnionType:
+        args = [a for a in typing.get_args(tp) if a is not type(None)]
+        return _convert(args[0], value) if args else value
+
+    if _is_dataclass_type(tp):
+        return build(tp, value)  # type: ignore[arg-type]
+
+    if origin is list:
+        (inner,) = typing.get_args(tp) or (typing.Any,)
+        return [_convert(inner, item) for item in value]  # type: ignore[union-attr]
+
+    if origin is dict:
+        args = typing.get_args(tp)
+        if len(args) == 2:
+            _, value_type = args
+            return {k: _convert(value_type, v) for k, v in value.items()}  # type: ignore[union-attr]
+        return dict(value)  # type: ignore[arg-type]
+
+    if tp is float:
+        return float(value)  # type: ignore[arg-type]
+    if tp is int:
+        return int(value)  # type: ignore[arg-type]
+    if tp is bool:
+        return bool(value)
+    if tp is str:
+        return str(value)
+    return value
+
+
+def build(cls: type, data: object):
+    """Instantiate dataclass ``cls`` from a mapping, ignoring unknown keys."""
+    if data is None:
+        return cls()
+    if not isinstance(data, dict):
+        raise TypeError(f"expected a mapping for {cls.__name__}, got {type(data).__name__}")
+
+    hints = typing.get_type_hints(cls)
+    kwargs: dict[str, object] = {}
+    for f in dataclasses.fields(cls):
+        if f.name in data:
+            kwargs[f.name] = _convert(hints.get(f.name, f.type), data[f.name])
+    return cls(**kwargs)
+
+@dataclass
+class MassPoint:
+    """Mass-properties sample at a propellant fraction in [0, 1]."""
+
+    propellant_fraction: float = 0.0
+    mass_kg: float = 0.0
+    ixx: float = 0.0
+    iyy: float = 0.0
+    izz: float = 0.0
+
+
+@dataclass
+class ThrustPoint:
+    """Thrust sample at an altitude (metres)."""
+
+    altitude_m: float = 0.0
+    thrust_sl_n: float = 0.0
+    thrust_vac_n: float = 0.0
+    isp_s: float = 0.0
+
+
+@dataclass
+class VehicleConfig:
+    """Reference RTLS booster (SPEC §5.9)."""
+
+    name: str = "rtls_booster"
+    diameter_m: float = 0.0
+    length_m: float = 0.0
+    dry_mass_kg: float = 0.0
+    propellant_mass_kg: float = 0.0
+    engines: int = 0
+
+    thrust_sl_n: float = 0.0
+    thrust_vac_n: float = 0.0
+    isp_sl_s: float = 0.0
+    isp_vac_s: float = 0.0
+    min_throttle: float = 0.0
+    max_throttle: float = 1.0
+    throttle_spool_tau_s: float = 0.25
+    thrust_misalignment_deg: float = 0.0
+
+    gimbal_limit_rad: float = 0.0
+    gimbal_slew_rad_s: float = 0.0
+    gimbal_lag_tau_s: float = 0.05
+
+    grid_fins: int = 0
+    grid_fin_span_m: float = 0.0
+
+    # Optional interpolation tables; empty means "use the scalar values above".
+    mass_table: list[MassPoint] = field(default_factory=list)
+    thrust_table: list[ThrustPoint] = field(default_factory=list)
+
+@dataclass
+class AtmosphereConfig:
+    """ISA-style atmosphere parameters."""
+
+    sea_level_pressure_pa: float = 101325.0
+    sea_level_temp_k: float = 288.15
+    temperature_lapse_k_m: float = 0.0065
+    gravity_m_s2: float = 9.80665
+    gas_constant: float = 287.05287
+    gamma: float = 1.4
+    scale_height_m: float = 8500.0
+    max_altitude_m: float = 140_000.0
+
+
+@dataclass
+class WindConfig:
+    """Mean wind profile plus Dryden-style gusts."""
+
+    mean_speed_m_s: float = 0.0
+    direction_deg: float = 0.0
+    gust_intensity: float = 0.0
+    gust_scale_height_m: float = 2000.0
+    dryden_wavelength_m: float = 200.0
+    max_altitude_m: float = 20_000.0
+    log_profile: bool = True
+    seed: int = 0
+
+
+@dataclass
+class CdPoint:
+    """Body drag coefficient sample."""
+
+    mach: float = 0.0
+    alpha_deg: float = 0.0
+    beta_deg: float = 0.0
+    cd: float = 0.0
+
+
+@dataclass
+class BodyAeroConfig:
+    """Body aerodynamics: tabulated Cd(Mach, alpha, beta) plus base drag."""
+
+    reference_area_m2: float = 0.0
+    base_drag_cd: float = 0.0
+    cp_offset_m: float = 0.0
+    cd_table: list[CdPoint] = field(default_factory=list)
+
+
+@dataclass
+class GridFinPoint:
+    """Grid-fin lift/drag sample."""
+
+    mach: float = 0.0
+    deflection_deg: float = 0.0
+    cl: float = 0.0
+    cd: float = 0.0
+
+
+@dataclass
+class GridFinConfig:
+    """Grid-fin geometry and authority tables."""
+
+    count: int = 0
+    span_m: float = 0.0
+    chord_m: float = 0.0
+    area_m2: float = 0.0
+    max_deflection_rad: float = 0.0
+    hinge_torque_nm: float = 0.0
+    cl_table: list[GridFinPoint] = field(default_factory=list)
+    cd_table: list[GridFinPoint] = field(default_factory=list)
+
+
+@dataclass
+class AeroConfig:
+    atmosphere: AtmosphereConfig = field(default_factory=AtmosphereConfig)
+    wind: WindConfig = field(default_factory=WindConfig)
+    body: BodyAeroConfig = field(default_factory=BodyAeroConfig)
+    grid_fin: GridFinConfig = field(default_factory=GridFinConfig)
+
+@dataclass
+class PhaseWindow:
+    """Legal time window for a mode's learned triggers (SPEC §5.6)."""
+
+    mode: int = 0
+    min_time_s: float = 0.0
+    max_time_s: float = 600.0
+
+
+@dataclass
+class TerminationConfig:
+    """Episode-end thresholds (SPEC §5.5, §5.8)."""
+
+    max_tilt_deg: float = 15.0
+    max_impact_speed_m_s: float = 5.0
+    max_impact_horizontal_speed_m_s: float = 2.0
+    min_propellant_fraction: float = 0.0
+    max_episode_time_s: float = 600.0
+    max_altitude_m: float = 200_000.0
+
+
+@dataclass
+class DispersionConfig:
+    """Domain randomization ranges (SPEC §8.4)."""
+
+    mass_fraction_pct: float = 5.0
+    thrust_pct: float = 5.0
+    isp_pct: float = 3.0
+    aero_pct: float = 15.0
+    wind_max_m_s: float = 20.0
+    gimbal_misalignment_deg: float = 0.5
+    initial_position_std_m: float = 0.0
+    initial_velocity_std_m_s: float = 0.0
+
+
+@dataclass
+class NormalizationStats:
+    """Frozen observation normalization statistics (SPEC §7.1)."""
+
+    mean: list[float] = field(default_factory=list)
+    std: list[float] = field(default_factory=list)
+
+
+@dataclass
+class ObsConfig:
+    dim: int = 80
+    norm: NormalizationStats = field(default_factory=NormalizationStats)
+
+
+@dataclass
+class EnvConfig:
+    """Batched environment configuration."""
+
+    n_envs: int = 1
+    dt: float = 0.005
+    policy_dt: float = 0.02
+    substeps: int = 4
+    max_episode_time_s: float = 600.0
+    seed: int = 0
+    device: str = "cpu"
+
+    legal_windows: list[PhaseWindow] = field(default_factory=list)
+    termination: TerminationConfig = field(default_factory=TerminationConfig)
+    dispersions: DispersionConfig = field(default_factory=DispersionConfig)
+    obs: ObsConfig = field(default_factory=ObsConfig)
+
+@dataclass
+class RewardWeights:
+    """Per-step reward weights (SPEC §7.4)."""
+
+    position: float = 0.0
+    velocity: float = 0.0
+    attitude: float = 0.0
+    rate: float = 0.0
+    throttle: float = 0.0
+    action_rate: float = 0.0
+
+
+@dataclass
+class RewardConfig:
+    """Reward configuration, loaded from JSON."""
+
+    weights: RewardWeights = field(default_factory=RewardWeights)
+    terminal_bonus: float = 0.0
+    crash_penalty: float = 0.0
+    potential_shaping: bool = True
+    discount: float = 0.99
+    # Optional per-mode overrides keyed by Mode integer (as a string in JSON).
+    mode_weights: dict[str, RewardWeights] = field(default_factory=dict)
+
+
+@dataclass
+class AppConfig:
+    """Top-level configuration bundle returned by :func:`load_config`."""
+
+    vehicle: VehicleConfig = field(default_factory=VehicleConfig)
+    aero: AeroConfig = field(default_factory=AeroConfig)
+    env: EnvConfig = field(default_factory=EnvConfig)
+    reward: RewardConfig = field(default_factory=RewardConfig)
+    # Train config is owned by the train split; kept as raw data for now.
+    train: dict = field(default_factory=dict)

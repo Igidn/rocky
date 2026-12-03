@@ -1,0 +1,40 @@
+{
+  "weights": {
+    "position": 1.0,
+    "velocity": 0.5,
+    "attitude": 0.2,
+    "rate": 0.05,
+    "throttle": 0.01,
+    "action_rate": 0.05
+  },
+  "terminal_bonus": 100.0,
+  "crash_penalty": 100.0,
+  "potential_shaping": true,
+  "discount": 0.99,
+  "mode_weights": {
+    "4": {
+      "position": 0.1,
+      "velocity": 0.1,
+      "attitude": 1.0,
+      "rate": 0.1,
+      "throttle": 0.0,
+      "action_rate": 0.02
+    },
+    "5": {
+      "position": 0.5,
+      "velocity": 0.5,
+      "attitude": 0.5,
+      "rate": 0.1,
+      "throttle": 0.0,
+      "action_rate": 0.05
+    },
+    "6": {
+      "position": 5.0,
+      "velocity": 5.0,
+      "attitude": 1.0,
+      "rate": 0.2,
+      "throttle": 0.01,
+      "action_rate": 0.1
+    }
+  }
+}
