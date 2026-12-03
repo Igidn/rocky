@@ -1,1 +1,40 @@
-{}
+{
+  "name": "rtls_booster",
+  "diameter_m": 2.2,
+  "length_m": 18.0,
+  "dry_mass_kg": 1800.0,
+  "propellant_mass_kg": 18000.0,
+  "engines": 1,
+
+  "thrust_sl_n": 280000.0,
+  "thrust_vac_n": 320000.0,
+  "isp_sl_s": 250.0,
+  "isp_vac_s": 285.0,
+  "min_throttle": 0.5,
+  "max_throttle": 1.0,
+  "throttle_spool_tau_s": 0.25,
+  "thrust_misalignment_deg": 0.0,
+
+  "gimbal_limit_rad": 0.10471975511965977,
+  "gimbal_slew_rad_s": 0.4363323129985824,
+  "gimbal_lag_tau_s": 0.05,
+
+  "grid_fins": 4,
+  "grid_fin_span_m": 0.6,
+
+  "mass_table": [
+    {"propellant_fraction": 0.0,  "mass_kg": 1800.0,  "ixx": 1089.0,   "iyy": 49144.5,   "izz": 49144.5},
+    {"propellant_fraction": 0.25, "mass_kg": 6300.0,  "ixx": 3811.5,   "iyy": 172005.75, "izz": 172005.75},
+    {"propellant_fraction": 0.5,  "mass_kg": 10800.0, "ixx": 6534.0,   "iyy": 294867.0,  "izz": 294867.0},
+    {"propellant_fraction": 0.75, "mass_kg": 15300.0, "ixx": 9256.5,   "iyy": 417728.25, "izz": 417728.25},
+    {"propellant_fraction": 1.0,  "mass_kg": 19800.0, "ixx": 11979.0,  "iyy": 540589.5,  "izz": 540589.5}
+  ],
+
+  "thrust_table": [
+    {"altitude_m": 0.0,     "thrust_sl_n": 280000.0, "thrust_vac_n": 320000.0, "isp_s": 250.0},
+    {"altitude_m": 10000.0, "thrust_sl_n": 280000.0, "thrust_vac_n": 320000.0, "isp_s": 274.21},
+    {"altitude_m": 20000.0, "thrust_sl_n": 280000.0, "thrust_vac_n": 320000.0, "isp_s": 281.68},
+    {"altitude_m": 40000.0, "thrust_sl_n": 280000.0, "thrust_vac_n": 320000.0, "isp_s": 284.68},
+    {"altitude_m": 70000.0, "thrust_sl_n": 280000.0, "thrust_vac_n": 320000.0, "isp_s": 284.99}
+  ]
+}
