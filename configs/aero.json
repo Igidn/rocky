@@ -1,1 +1,23 @@
-{}
+{
+  "atmosphere": {
+    "sea_level_pressure_pa": 101325.0,
+    "sea_level_temp_k": 288.15,
+    "temperature_lapse_k_m": 0.0065,
+    "gravity_m_s2": 9.80665,
+    "gas_constant": 287.05287,
+    "gamma": 1.4,
+    "scale_height_m": 8500.0,
+    "max_altitude_m": 140000.0
+  },
+
+  "wind": {
+    "mean_speed_m_s": 10.0,
+    "direction_deg": 45.0,
+    "gust_intensity": 3.0,
+    "gust_scale_height_m": 2000.0,
+    "dryden_wavelength_m": 200.0,
+    "max_altitude_m": 20000.0,
+    "log_profile": true,
+    "seed": 0
+  }
+}
