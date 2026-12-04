@@ -181,6 +181,22 @@ def validate_config(cfg: AppConfig) -> AppConfig:
     if aero.body.reference_area_m2 < 0.0:
         errors.append("aero.body.reference_area_m2 must be >= 0")
 
+    contact = env.contact
+    if contact.num_legs < 0:
+        errors.append("env.contact.num_legs must be >= 0")
+    if contact.stiffness_n_m < 0.0:
+        errors.append("env.contact.stiffness_n_m must be >= 0")
+    if contact.bottomout_stiffness_n_m < 0.0:
+        errors.append("env.contact.bottomout_stiffness_n_m must be >= 0")
+    if contact.damping_n_s_m < 0.0:
+        errors.append("env.contact.damping_n_s_m must be >= 0")
+    if contact.friction_mu < 0.0:
+        errors.append("env.contact.friction_mu must be >= 0")
+    if contact.crush_stroke_m < 0.0:
+        errors.append("env.contact.crush_stroke_m must be >= 0")
+    if contact.deck_period_s <= 0.0:
+        errors.append("env.contact.deck_period_s must be > 0")
+
     if errors:
         raise ValueError("invalid configuration:\n  - " + "\n  - ".join(errors))
     return cfg

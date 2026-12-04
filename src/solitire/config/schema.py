@@ -11,6 +11,7 @@ __all__ = [
     "AtmosphereConfig",
     "BodyAeroConfig",
     "CdPoint",
+    "ContactConfig",
     "DispersionConfig",
     "EnvConfig",
     "GridFinConfig",
@@ -282,6 +283,47 @@ class ObsConfig:
 
 
 @dataclass
+class ContactConfig:
+    """Ground-contact / landing-leg parameters (SPEC §5.5).
+
+    Geometry that duplicates the vehicle (``length_m``, ``body_radius_m``) is
+    *not* stored here -- :class:`~solitire.plant.contact.ContactModel` reads it
+    from :class:`VehicleConfig` so there is a single source of truth.  This
+    section only holds contact-specific tuning: leg layout, penalty spring /
+    damper constants, the crush stroke, friction, and the (optional) moving-deck
+    motion of a drone ship.
+    """
+
+    num_legs: int = 4
+    azimuth_offset_deg: float = 45.0
+    # Radial foot extension beyond the body radius at full deployment (m).
+    leg_span_m: float = 1.5
+    # Extra aft (-body X) foot offset at full deployment (m).
+    leg_drop_m: float = 0.5
+    # Penalty contact spring in the crush region (N/m) and the much stiffer
+    # bottom-out spring once the crush stroke is consumed (N/m).
+    stiffness_n_m: float = 2.0e5
+    bottomout_stiffness_n_m: float = 2.0e6
+    # Viscous damping along the contact normal (N s/m).
+    damping_n_s_m: float = 2.0e4
+    # Crushable leg stroke before the leg bottoms out (m).
+    crush_stroke_m: float = 0.4
+    # Coulomb friction coefficient at the foot.
+    friction_mu: float = 0.8
+    # NED z of the flat pad surface (m); 0 == pad at the NED origin.
+    ground_altitude_m: float = 0.0
+    # "Stable touchdown" predicate thresholds (distinct from crash limits).
+    landed_speed_m_s: float = 0.5
+    landed_tilt_deg: float = 10.0
+    # Optional drone-ship deck motion (disabled by default -> flat pad).
+    deck_enabled: bool = False
+    deck_roll_amp_deg: float = 0.0
+    deck_pitch_amp_deg: float = 0.0
+    deck_heave_amp_m: float = 0.0
+    deck_period_s: float = 10.0
+
+
+@dataclass
 class EnvConfig:
     """Batched environment configuration."""
 
@@ -297,6 +339,7 @@ class EnvConfig:
     termination: TerminationConfig = field(default_factory=TerminationConfig)
     dispersions: DispersionConfig = field(default_factory=DispersionConfig)
     obs: ObsConfig = field(default_factory=ObsConfig)
+    contact: ContactConfig = field(default_factory=ContactConfig)
 
 @dataclass
 class RewardWeights:
