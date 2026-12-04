@@ -339,7 +339,12 @@ class Shield:
         n = direction.shape[0]
         none = torch.zeros(n, dtype=torch.bool, device=direction.device)
         prev = self._prev_direction
-        if prev is None or prev.shape != direction.shape or prev.device != direction.device:
+        if (
+            prev is None
+            or prev.shape != direction.shape
+            or prev.device != direction.device
+            or prev.dtype != direction.dtype
+        ):
             self._prev_direction = direction.clone()
             return direction, none
 
@@ -359,6 +364,9 @@ class Shield:
         limited = prev * math.cos(max_step) + perp * math.sin(max_step)
         limited = limited / limited.norm(dim=-1, keepdim=True).clamp_min(_EPS)
         new = torch.where(over.unsqueeze(-1), limited, direction)
+        # Inactive rows (vetoed or invalid mass) must not seed the rate state
+        # with an unvalidated fallback direction; keep their previous entry.
+        new = torch.where(active.unsqueeze(-1), new, prev)
         self._prev_direction = new
         return new, over
 
@@ -382,7 +390,9 @@ class Shield:
         fallback:
             Classical guidance command used when the hard veto fires, either a
             :class:`ShieldedAction` or an ``(a_cmd, roll_cmd)`` pair, batched
-            over the same ``N``.
+            over the same ``N``.  It is sanitized before use: non-finite
+            entries are zeroed, its tilt is clamped into the gimbal cone and its
+            roll into the roll limit (a feasible fallback is returned exactly).
 
         Returns
         -------
@@ -402,6 +412,9 @@ class Shield:
         a_fb, roll_fb = _fallback_pair(fallback, n, device, dtype)
 
         if n == 0:
+            # No rows to carry rate history forward; drop it so a later batch
+            # cannot be limited against a stale previous command.
+            self._prev_direction = None
             return ShieldedAction(
                 a_cmd=torch.zeros(0, 3, device=device, dtype=dtype),
                 roll_cmd=torch.zeros(0, device=device, dtype=dtype),
@@ -456,16 +469,29 @@ class Shield:
         veto = bad | mag_veto | roll_veto
         veto |= tilt_angle > self._gimbal_limit + self._hard_tilt_margin + _ANGLE_TOL
 
+        # The fallback is the last line of defence, so never trust it blindly:
+        # drop non-finite entries, clamp the tilt into the gimbal cone and the
+        # roll into the roll limit.  A feasible fallback is left bit-exact.
+        a_fb = torch.where(torch.isfinite(a_fb), a_fb, torch.zeros_like(a_fb))
+        roll_fb = torch.where(torch.isfinite(roll_fb), roll_fb, torch.zeros_like(roll_fb))
+        roll_fb = roll_fb.clamp(-self._roll_limit, self._roll_limit)
         fb_force = (a_fb - gravity) * mass.unsqueeze(-1)
-        fb_direction, _ = _body_direction(fb_force, state.q)
+        fb_direction, fb_magnitude = _body_direction(fb_force, state.q)
+        fb_clamped, fb_angle = _clamp_cone(fb_direction, self._gimbal_limit)
+        fb_tilt_over = fb_angle > self._gimbal_limit + _ANGLE_TOL
+        fb_force_clamped = rotate(state.q, fb_clamped) * fb_magnitude.unsqueeze(-1)
+        a_fb_clamped = fb_force_clamped / mass.unsqueeze(-1) + gravity
+        a_fb = torch.where(fb_tilt_over.unsqueeze(-1), a_fb_clamped, a_fb)
 
-        target = torch.where(veto.unsqueeze(-1), fb_direction, tilt_dir)
+        # Rate-limit the already feasible direction; vetoed rows are inactive
+        # and keep their previous rate state.  Re-clamp for belt and braces.
         active = ~veto & valid_mass
         max_step = self._gimbal_slew_rate * self._policy_dt
         if max_step > 0.0:
-            rate_dir, rate_violation = self._rate_limit(target, max_step, active)
+            rate_dir, rate_violation = self._rate_limit(tilt_dir, max_step, active)
+            rate_dir, _ = _clamp_cone(rate_dir, self._gimbal_limit)
         else:
-            rate_dir = target
+            rate_dir = tilt_dir
             rate_violation = torch.zeros(n, dtype=torch.bool, device=device)
 
         thrust_ned = rotate(state.q, rate_dir) * magnitude.unsqueeze(-1)

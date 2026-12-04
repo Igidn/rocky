@@ -226,10 +226,117 @@ def test_reset_clears_rate_state() -> None:
     assert torch.equal(fresh.a_cmd, target)
 
 
+def test_dtype_change_across_calls() -> None:
+    shield = Shield(
+        None,
+        gimbal_limit=math.pi / 2,
+        gimbal_slew_rate=1.0,
+        policy_dt=0.1,
+        hard_tilt_margin=math.pi,
+    )
+    state64 = _state(1, dtype=torch.float64)
+    state32 = _state(1, dtype=torch.float32)
+    a64 = torch.zeros(1, 3, dtype=torch.float64)
+    a32 = torch.zeros(1, 3, dtype=torch.float32)
+    roll64 = torch.zeros(1, dtype=torch.float64)
+    roll32 = torch.zeros(1, dtype=torch.float32)
+
+    out64 = shield.project(a64, roll64, state64, (a64, roll64))
+    # Same N and device, different dtype: the rate state must be re-seeded,
+    # not reused (which would crash mixing dtypes inside ``rotate``).
+    out32 = shield.project(a32, roll32, state32, (a32, roll32))
+    assert out64.a_cmd.dtype == torch.float64
+    assert out32.a_cmd.dtype == torch.float32
+    assert not out32.intervened.item()
+
+
+def test_rate_state_preserved_after_veto(cfg: AppConfig) -> None:
+    max_step = 0.05
+    shield = Shield(
+        cfg,
+        gimbal_limit=0.1,
+        gimbal_slew_rate=1.0,
+        policy_dt=max_step,
+        hard_tilt_margin=0.0,
+        hard_magnitude_margin=math.inf,
+    )
+    state = _state(1)
+    zero = torch.zeros(1, dtype=torch.float64)
+
+    # Seed the rate state with a feasible hover command (body +X).
+    seeded = shield.project(torch.zeros(1, 3, dtype=torch.float64), zero, state, _fallback(1))
+    assert not seeded.intervened.item()
+
+    # Grossly out-of-cone request is vetoed; the fallback is also out of cone
+    # and must be sanitized before being returned.
+    a_big = torch.tensor([[1000.0, 1000.0, 0.0]], dtype=torch.float64)
+    a_fb = torch.tensor([[0.0, 500.0, 0.0]], dtype=torch.float64)
+    vetoed = shield.project(a_big, zero, state, (a_fb, zero))
+    assert vetoed.intervened.item()
+    assert _tilt(vetoed.a_cmd, state).item() <= 0.1 + 1e-6
+
+    # The pre-veto direction (+X) is preserved, so the next feasible command is
+    # not rate-limited out of the poisoned fallback direction.
+    after = shield.project(torch.zeros(1, 3, dtype=torch.float64), zero, state, _fallback(1))
+    assert not after.intervened.item()
+    assert _tilt(after.a_cmd, state).item() == pytest.approx(0.0, abs=1e-9)
+
+
+def test_mixed_veto_and_normal_rows(cfg: AppConfig) -> None:
+    n = 2
+    state = _state(n)
+    a_cmd = torch.zeros(n, 3, dtype=torch.float64)
+    a_cmd[1, 0] = 1000.0
+    roll = torch.zeros(n, dtype=torch.float64)
+    a_fb = torch.zeros(n, 3, dtype=torch.float64)
+    roll_fb = torch.tensor([0.0, 0.3], dtype=torch.float64)
+    shield = Shield(cfg, hard_tilt_margin=0.0, hard_magnitude_margin=math.inf)
+
+    out = shield.project(a_cmd, roll, state, (a_fb, roll_fb))
+    assert out.intervened.tolist() == [False, True]
+    assert torch.equal(out.a_cmd[0], a_cmd[0])
+    assert torch.equal(out.a_cmd[1], a_fb[1])
+    assert out.roll_cmd[1].item() == pytest.approx(0.3)
+
+
+def test_magnitude_hard_veto(cfg: AppConfig) -> None:
+    state = _state(1)
+    a_cmd = torch.tensor([[0.0, 0.0, -500.0]], dtype=torch.float64)
+    a_fb = torch.zeros(1, 3, dtype=torch.float64)
+    shield = Shield(cfg, hard_magnitude_margin=0.1, hard_tilt_margin=math.pi)
+
+    out = shield.project(
+        a_cmd,
+        torch.zeros(1, dtype=torch.float64),
+        state,
+        (a_fb, torch.zeros(1, dtype=torch.float64)),
+    )
+    assert out.intervened.item()
+    assert torch.equal(out.a_cmd, a_fb)
+
+
+def test_fallback_is_sanitized(cfg: AppConfig) -> None:
+    state = _state(1)
+    a_cmd = torch.tensor([[1000.0, 0.0, 0.0]], dtype=torch.float64)
+    a_fb = torch.tensor([[float("nan"), 500.0, 0.0]], dtype=torch.float64)
+    roll_fb = torch.tensor([5.0], dtype=torch.float64)
+    shield = Shield(cfg, hard_tilt_margin=0.0, hard_magnitude_margin=math.inf)
+
+    out = shield.project(
+        a_cmd, torch.zeros(1, dtype=torch.float64), state, (a_fb, roll_fb)
+    )
+    assert out.intervened.item()
+    assert torch.isfinite(out.a_cmd).all()
+    assert torch.isfinite(out.roll_cmd).all()
+    assert out.roll_cmd.item() == pytest.approx(1.0)
+    assert _tilt(out.a_cmd, state).item() <= cfg.vehicle.gimbal_limit_rad + 1e-6
+
+
 def test_hard_veto_returns_fallback(cfg: AppConfig) -> None:
     state = _state(1)
     a_cmd = torch.tensor([[1000.0, 0.0, 0.0]], dtype=torch.float64)
-    a_fb = torch.tensor([[1.0, 2.0, 3.0]], dtype=torch.float64)
+    # A feasible fallback (hover) is returned bit-exactly.
+    a_fb = torch.zeros(1, 3, dtype=torch.float64)
     roll_fb = torch.tensor([0.5], dtype=torch.float64)
     shield = Shield(cfg, hard_tilt_margin=0.0, hard_magnitude_margin=math.inf)
 
@@ -264,7 +371,7 @@ def test_non_finite_raises_by_default(cfg: AppConfig) -> None:
 
 def test_non_finite_veto_when_configured(cfg: AppConfig) -> None:
     state = _state(1)
-    a_fb = torch.tensor([[1.0, 2.0, 3.0]], dtype=torch.float64)
+    a_fb = torch.zeros(1, 3, dtype=torch.float64)
     shield = Shield(cfg, veto_non_finite=True)
     bad = torch.tensor([[float("inf"), 0.0, 0.0]], dtype=torch.float64)
     out = shield.project(
@@ -327,15 +434,27 @@ def test_batch_rows_are_independent(cfg: AppConfig) -> None:
     assert not torch.equal(out.a_cmd[1], a_cmd[1])
 
 
-def test_deterministic(cfg: AppConfig) -> None:
+def test_deterministic_stateful(cfg: AppConfig) -> None:
+    # Two instances fed the same sequence -- including rate limiting across
+    # calls -- must agree at every step.
     state = _state(2)
-    a_cmd = torch.tensor([[1.0, 2.0, 3.0], [0.0, 0.0, -500.0]], dtype=torch.float64)
+    shield_a, shield_b = Shield(cfg), Shield(cfg)
+    sequence = [
+        torch.zeros(2, 3, dtype=torch.float64),
+        torch.tensor([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=torch.float64),
+        torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=torch.float64),
+        torch.tensor([[-1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=torch.float64),
+    ]
     roll = torch.tensor([0.2, -0.4], dtype=torch.float64)
-    out1 = Shield(cfg).project(a_cmd, roll, state, _fallback(2))
-    out2 = Shield(cfg).project(a_cmd, roll, state, _fallback(2))
-    assert torch.equal(out1.a_cmd, out2.a_cmd)
-    assert torch.equal(out1.roll_cmd, out2.roll_cmd)
-    assert torch.equal(out1.intervened, out2.intervened)
+    seen_intervention = False
+    for a_cmd in sequence:
+        out_a = shield_a.project(a_cmd, roll, state, _fallback(2))
+        out_b = shield_b.project(a_cmd, roll, state, _fallback(2))
+        assert torch.equal(out_a.a_cmd, out_b.a_cmd)
+        assert torch.equal(out_a.roll_cmd, out_b.roll_cmd)
+        assert torch.equal(out_a.intervened, out_b.intervened)
+        seen_intervention |= bool(out_a.intervened.any())
+    assert seen_intervention
 
 
 def test_does_not_mutate_inputs(cfg: AppConfig) -> None:
