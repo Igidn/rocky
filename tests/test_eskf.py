@@ -41,10 +41,6 @@ def _rest_imu(n: int, dtype=torch.float64) -> IMUReading:
 def _filter(n: int, **cfg_kw) -> ESKF:
     return ESKF(ESKFConfig(**cfg_kw), n=n, dtype=torch.float64)
 
-
-# -- construction / config ----------------------------------------------------
-
-
 def test_defaults_are_neutral() -> None:
     cfg = ESKFConfig()
     assert cfg.gate is True
@@ -62,10 +58,6 @@ def test_initial_state_is_identity_attitude() -> None:
     assert ekf.n == 4 and len(ekf) == 4
     assert torch.allclose(ekf.q[:, 0], torch.ones(4, dtype=torch.float64))
     assert torch.allclose(ekf.p, torch.zeros(4, 3, dtype=torch.float64))
-
-
-# -- reset --------------------------------------------------------------------
-
 
 def test_reset_from_truth_state() -> None:
     ekf = _filter(3)
@@ -90,10 +82,6 @@ def test_reset_restores_initial_covariance() -> None:
     # Position variance returns to its configured initial value.
     assert torch.allclose(fresh[0, 0], torch.tensor(1.0, dtype=torch.float64))
     assert not torch.allclose(grown[0, 0], fresh[0, 0])
-
-
-# -- propagation --------------------------------------------------------------
-
 
 def test_predict_at_rest_keeps_state() -> None:
     ekf = _filter(3)
@@ -125,7 +113,7 @@ def test_predict_uses_commanded_specific_force() -> None:
 
 
 def test_commanded_specific_force_adds_gravity_once() -> None:
-    # B1: specific_force_ned is non-gravitational; gravity must be added exactly
+    # specific_force_ned is non-gravitational; gravity must be added exactly
     # once.  A pure +z specific force of 5 m/s^2 for 1 s -> v_z = 5 + g.
     class Cmd:
         specific_force_ned = torch.tensor([[0.0, 0.0, 5.0]], dtype=torch.float64)
@@ -160,10 +148,6 @@ def test_predict_keeps_covariance_symmetric() -> None:
         ekf.predict(_rest_imu(3), None, 0.005)
     asym = (ekf.P - ekf.P.transpose(-1, -2)).abs().max()
     assert asym < 1e-12
-
-
-# -- updates ------------------------------------------------------------------
-
 
 def test_gps_exact_update_has_zero_innovation() -> None:
     ekf = _filter(2)
@@ -370,10 +354,6 @@ def test_fault_injection_altimeter_spike_and_gps_dropout() -> None:
     )
     assert torch.equal(ekf.p, before)
 
-
-# -- output -------------------------------------------------------------------
-
-
 def test_nav_state_shapes() -> None:
     ekf = _filter(4)
     ekf.reset(n=4)
@@ -406,10 +386,6 @@ def test_nav_state_index_and_to() -> None:
     assert sub.n == 2
     moved = ns.to("cpu")
     assert moved.p.device == torch.device("cpu")
-
-
-# -- batching / determinism / dtype ------------------------------------------
-
 
 def _run_sequence(ekf: ESKF, n: int) -> None:
     ekf.reset(state=_state(n, p=[0.0, 0.0, -100.0], v=[1.0, 0.0, 0.0]))
@@ -470,10 +446,6 @@ def test_empty_batch() -> None:
     assert ns.p.shape == (0, 3)
     assert ns.P_diag.shape == (0, 15)
 
-
-# -- integration with the real sensor models ---------------------------------
-
-
 def test_closed_loop_with_ideal_sensors() -> None:
     # A perfect IMU/GPS pair should keep the estimate locked to the truth.
     n = 4
@@ -494,7 +466,7 @@ def test_closed_loop_with_ideal_sensors() -> None:
 
 
 def test_nav_state_feeds_observation_builder() -> None:
-    # The observation builder (built before A3) must consume a real NavState
+    # The observation builder must consume a real NavState
     # without modification: every field it reads is present and well shaped.
     from solitire.config import load_config
     from solitire.env.obs import OBS_DIM, ObservationBuilder
@@ -516,10 +488,6 @@ def test_nav_state_feeds_observation_builder() -> None:
     obs = builder.build(_state(n), ekf.nav_state(), events=None)
     assert obs.obs.shape == (n, OBS_DIM)
     assert torch.isfinite(obs.obs).all()
-
-
-# -- math validation (SPEC §6.4) ---------------------------------------------
-
 
 def _phi_columns_via_covariance(ekf: ESKF, imu: IMUReading, dt: float) -> torch.Tensor:
     """Extract Phi column-by-column using P = e_i e_i^T and zero process noise.
@@ -696,7 +664,7 @@ def test_error_injection_signs() -> None:
 
 
 def test_nis_consistency() -> None:
-    # SPEC §6.4: with a correct noise model the mean NIS of accepted fixes is
+    # with a correct noise model the mean NIS of accepted fixes is
     # ~ chi-square(dof).  Static truth at the origin + zero-mean GPS noise ->
     # mean NIS ~ 6 (start at the truth so there is no rejection transient).
     ekf = _filter(1)

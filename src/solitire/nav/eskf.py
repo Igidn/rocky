@@ -1,29 +1,3 @@
-"""Error-state (multiplicative) Kalman filter for navigation (SPEC §6).
-
-The filter is a deterministic, batched 15-state error-state ESKF:
-
-* **Nominal state** (per environment): position ``p``, velocity ``v``,
-  body->NED quaternion ``q`` and the two sensor biases ``b_g`` / ``b_a``.
-* **Error state** (15): ``[δp, δv, δθ, δb_g, δb_a]``.  The attitude error is
-  *multiplicative* (right-multiplicative, ``q_true = q ⊗ Exp(δθ)``), so the
-  quaternion always stays on the unit sphere.
-* **Propagation** (:meth:`ESKF.predict`) is strapdown INS mechanisation driven
-  by the IMU.  When the caller supplies a *known* commanded specific force
-  (``cmd.specific_force_ned`` -- the non-gravitational, thrust-derived specific
-  force, NED) it is used as the propagation input, realising SPEC §6.3 "use
-  commanded thrust as a known input in propagation to subtract the dominant
-  specific force".  Gravity is added internally, so ``specific_force_ned`` is
-  *not* an inertial acceleration (do not include gravity in it).
-* **Updates** (:meth:`ESKF.update`) accept any aiding reading -- ``GPSReading``
-  (position + velocity), ``BaroReading`` or ``AltimeterReading`` (both report
-  geometric **altitude** directly, matching the SPEC §6.2 measurement column).
-  The covariance update is Joseph form, innovations are chi-square gated, and
-  the covariance is symmetrised and clamped every step.
-
-Everything is a single batched tensor op over ``[N]`` environments and is fully
-deterministic for a fixed sequence of calls (no hidden RNG).
-"""
-
 from __future__ import annotations
 
 import math
@@ -117,7 +91,7 @@ class ESKFConfig:
 
 @dataclass
 class NavState:
-    """Navigation posterior exposed to the policy / logger (SPEC §6, §7.1).
+    """Navigation posterior exposed to the policy / logger.
 
     All fields are batched ``[N]`` tensors on a common device/dtype.  ``P_diag``
     is the 15-vector ``diag(P)`` of the error-state covariance; ``innovation`` is
@@ -274,8 +248,6 @@ class ESKF:
         self.P = _diag(diag)
         return self
 
-    # -- propagation -------------------------------------------------------
-
     def predict(self, imu: IMUReading, cmd: Any = None, dt: float = 0.0) -> None:
         """Advance the nominal state and covariance one IMU step.
 
@@ -338,8 +310,6 @@ class ESKF:
 
         self.P = Phi @ self.P @ Phi.transpose(-1, -2) + Q
         self._symmetrize()
-
-    # -- updates -----------------------------------------------------------
 
     def update(self, meas: Any) -> None:
         """Fuse one aiding reading (GPS / baro / altimeter).
@@ -475,8 +445,6 @@ class ESKF:
         idx = torch.arange(_N, device=self.device)
         P[:, idx, idx] = diag
         self.P = P
-
-    # -- output ------------------------------------------------------------
 
     def nav_state(self) -> NavState:
         """Snapshot the current posterior as a :class:`NavState`."""
