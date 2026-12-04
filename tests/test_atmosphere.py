@@ -56,7 +56,7 @@ def test_tropopause_temperature_and_pressure(atm: Atmosphere) -> None:
 def test_temperature_isothermal_above_tropopause(atm: Atmosphere) -> None:
     alt = torch.tensor([TROPOPAUSE_M, 50_000.0, 100_000.0], dtype=torch.float64)
     temp = atm(alt).temperature
-    assert torch.allclose(temp, torch.full_like(temp, temp[0]))
+    assert torch.allclose(temp, temp[0].expand_as(temp))
 
 def test_density_and_pressure_decrease_with_altitude(atm: Atmosphere) -> None:
     alt = torch.linspace(0.0, 100_000.0, 21, dtype=torch.float64)
