@@ -92,9 +92,12 @@ def _resolve_stats(stats: NormalizationStats | None, dim: int) -> NormalizationS
 def _fit(value: Any, n: int, dim: int, device: torch.device, dtype: torch.dtype) -> Tensor:
     """Coerce ``value`` into a batched ``(n, dim)`` tensor (pad / truncate).
 
-    ``None`` becomes zeros.  A 1-D input of length ``n`` is treated as a single
-    feature column; a length-1 batch is broadcast.  The last dimension is padded
-    with zeros or truncated to exactly ``dim``.
+    ``None`` becomes zeros.  A 1-D input of length ``dim`` is treated as one
+    feature row (broadcast over the batch), a 1-D input of length ``n`` as one
+    feature column (``dim == 1`` blocks such as ``nis`` / event flags), anything
+    else as a single row.  Higher-rank inputs are flattened to ``(batch, -1)``.
+    A length-1 batch is broadcast.  The last dimension is padded with zeros or
+    truncated to exactly ``dim``.
     """
     if value is None:
         return torch.zeros((n, dim), device=device, dtype=dtype)
@@ -103,7 +106,16 @@ def _fit(value: Any, n: int, dim: int, device: torch.device, dtype: torch.dtype)
     if t.ndim == 0:
         t = t.reshape(1, 1)
     elif t.ndim == 1:
-        t = t.reshape(n, 1) if t.shape[0] == n else t.reshape(1, -1)
+        if dim == 1 and t.shape[0] == n:
+            t = t.reshape(n, 1)
+        elif t.shape[0] == dim:
+            t = t.reshape(1, dim)
+        elif t.shape[0] == n:
+            t = t.reshape(n, 1)
+        else:
+            t = t.reshape(1, -1)
+    elif t.ndim > 2:
+        t = t.reshape(t.shape[0], -1)
     if t.shape[0] != n:
         if t.shape[0] == 1:
             t = t.expand(n, -1)
@@ -119,18 +131,33 @@ def _fit(value: Any, n: int, dim: int, device: torch.device, dtype: torch.dtype)
 
 
 def _diag15(value: Any, n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
-    """Extract the 15 error-state variances from a covariance diagonal / matrix."""
+    """Extract the 15 error-state variances from a covariance diagonal / matrix.
+
+    Accepts ``(N, 15)`` diagonals, ``(N, 225)`` flattened matrices and
+    ``(N, 15, 15)`` matrices, plus a single ``(15,)`` / ``(225,)`` / ``(15, 15)``
+    covariance broadcast over the batch.  Any other shape is padded / truncated
+    to 15 columns.
+    """
     if value is None:
         return torch.zeros((n, 15), device=device, dtype=dtype)
     t = value if torch.is_tensor(value) else torch.as_tensor(value)
     t = t.to(device=device, dtype=dtype)
-    if t.ndim == 2 and t.shape[-1] == 15:
-        return t
-    if t.ndim == 2 and t.shape[-1] == 225:
-        return t.reshape(n, 15, 15).diagonal(dim1=-2, dim2=-1)
+    if t.ndim == 1 and t.numel() in (15, 225):
+        t = t.reshape(1, -1)  # a single covariance, broadcast over the batch
     if t.ndim == 3 and t.shape[-2:] == (15, 15):
-        return t.diagonal(dim1=-2, dim2=-1)
-    return _fit(t.reshape(n, -1), n, 15, device, dtype)
+        diag = t.diagonal(dim1=-2, dim2=-1)
+    elif t.ndim == 2 and t.shape[-1] == 225:
+        diag = t.reshape(t.shape[0], 15, 15).diagonal(dim1=-2, dim2=-1)
+    elif t.ndim == 2 and t.shape[-1] == 15:
+        diag = t
+    else:
+        return _fit(t.reshape(t.shape[0] if t.ndim else 1, -1), n, 15, device, dtype)
+    if diag.shape[0] != n:
+        if diag.shape[0] == 1:
+            diag = diag.expand(n, 15)
+        else:
+            raise ValueError(f"expected batch {n}, got {diag.shape[0]}")
+    return diag
 
 
 def _split_cfg(cfg: Any) -> tuple[Any, Any, Any, Any]:
