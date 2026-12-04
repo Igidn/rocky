@@ -4,10 +4,8 @@ from dataclasses import fields, replace
 
 import pytest
 import torch
-from torch import Tensor
 
 from solitire.plant.state import TruthState, index_state, to_device, zeros_state
-
 
 FIELD_SHAPES = {
     "t": (),

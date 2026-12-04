@@ -199,7 +199,6 @@ class BoosterEnv:
         truth = self._truth
         prev_state = self._prev_state
         prev_action = self._prev_action
-        n = truth.n
 
         a_cmd = action[:, 0:3]
         roll_cmd = action[:, 3]
