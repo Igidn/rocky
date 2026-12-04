@@ -1,27 +1,3 @@
-"""Batched inertial measurement unit (IMU) model (SPEC §6, task A1).
-
-The IMU is the *only* sensor the ESKF propagates on: it returns a body-frame
-angular rate (gyro) and a body-frame specific force (accelerometer) at the
-simulation rate.  Both channels are corrupted by a constant bias, a scale-factor
-error and white Gaussian noise so the navigation filter has something realistic
-to estimate.
-
-Conventions
------------
-* ``gyro``  -- body angular rate ``w`` in rad/s (matches :attr:`TruthState.w`).
-* ``accel`` -- *specific force* ``f = R(q)^T (a_ned - g_ned)`` in m/s², where
-  ``a_ned`` is the inertial acceleration and ``g_ned = [0, 0, +g]`` (NED z is
-  down).  A vehicle at rest on the pad therefore reads ``[0, 0, -g]``.
-
-The specific force is obtained by backward-differencing the true velocity, so
-the model is **stateful**: :meth:`IMUModel.sample` must be called once per
-simulation step, in order, and :meth:`IMUModel.reset` must be called at the
-start of every episode (the environment primes the sensor with the initial
-truth right after resetting).  Randomness is a pure function of the per-call
-``key`` and an internal call counter, so a fixed seed reproduces a rollout
-bit-for-bit without touching the global RNG.
-"""
-
 from __future__ import annotations
 
 import math
@@ -41,7 +17,7 @@ _TWO_PI = 2.0 * math.pi
 
 @dataclass
 class IMUConfig:
-    """IMU error parameters (SPEC §6.4, §8.4).
+    """IMU error parameters.
 
     ``gyro_noise_std_rad_s`` / ``accel_noise_std_m_s2`` are the per-sample white
     noise standard deviations.  ``*_bias_*`` are constant (per-episode) offsets
