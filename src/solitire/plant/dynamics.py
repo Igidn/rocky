@@ -134,7 +134,7 @@ def dynamics_rhs(
     -------
     TruthState
         The derivative ``d(state)/dt``: ``t`` and ``t_phase`` advance at ``1``,
-        ``p``/``v``/``q``/``w``/``m``/``m_prop`` follow SPEC §5.2, and the
+        ``p``/``v``/``q``/``w``/``m``/``m_prop``, and the
         actuator / mode / leg fields have zero derivative (they are driven
         elsewhere).
     """
