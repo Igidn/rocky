@@ -30,7 +30,7 @@ OBS_BLOCKS: tuple[tuple[str, int], ...] = (
     ("covariance_diag_sqrt", 15), # sqrt(diag(P)), log1p-scaled
     ("innovation", 6),            # ESKF measurement innovation (pos + vel)
     ("nis", 1),                   # normalized innovation squared (mismatch)
-    ("prev_action", 5),           # last policy action (a_cmd, roll, aux)
+    ("prev_action", 5),           # action just applied (a_cmd, roll, aux)
     ("mode_onehot", 8),           # one-hot flight phase
     ("phase_timer", 1),           # seconds since mode entry
     ("event_flags", 4),           # boostback / entry / landing / deploy triggers
@@ -231,7 +231,9 @@ class ObservationBuilder:
         ``truth`` supplies only the mass book-keeping (a deterministic known
         input, not an estimated state), the phase index, and the phase timer;
         every *state* feature comes from the ESKF posterior ``nav``.  ``events``
-        are the current-step learned triggers, ``prev_action`` the last action.
+        are the current-step learned triggers, ``prev_action`` the action just
+        applied (it is the "previous" action from the next decision's point of
+        view).
         """
         ref = truth.t
         n = ref.shape[0]

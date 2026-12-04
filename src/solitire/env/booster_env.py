@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import torch
@@ -211,9 +211,22 @@ class BoosterEnv:
             shielded.a_cmd, shielded.roll_cmd, truth, self.cfg
         )
 
+        # Advance the physical actuators (throttle spool, gimbal slew + lag)
+        # and write the *actual* positions back onto the truth state before
+        # integrating.  The plant then sees the lagged values (``cmd=None``)
+        # rather than the instantaneous demand, and the same actual actuator
+        # state feeds the reward (throttle penalty) and the logs.
+        policy_dt = float(self.cfg.env.policy_dt)
+        truth = replace(
+            truth,
+            throttle=self.models.propulsion.step(actuator.throttle, truth, policy_dt),
+            gimbal=self.models.propulsion.step_gimbal(actuator.gimbal, truth, policy_dt),
+            fin=actuator.fin,
+        )
+
         truth = integrate_substeps(
             truth,
-            actuator,
+            None,
             self.models,
             self.cfg,
             float(self.cfg.env.dt),

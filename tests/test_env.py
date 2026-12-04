@@ -224,3 +224,47 @@ def test_termination_flags_stay_batched_bools(cfg: AppConfig) -> None:
         assert result.truncated.dtype == torch.bool
         assert result.terminated.shape == (cfg.env.n_envs,)
         assert result.truncated.shape == (cfg.env.n_envs,)
+
+
+def _upward_action(n: int) -> torch.Tensor:
+    """A feasible upward acceleration command (stays inside the thrust envelope)."""
+    action = torch.zeros(n, ACTION_DIM)
+    action[:, 2] = -4.0
+    return action
+
+
+def test_actuator_state_lags_and_tracks_the_command(cfg: AppConfig) -> None:
+    env = make_env(cfg)
+    env.reset(0)
+    n = cfg.env.n_envs
+
+    # The actual throttle spools up over several steps instead of jumping to
+    # the demand: it is positive immediately, grows monotonically, and only
+    # reaches its steady value after the first-order lag has settled.
+    throttles = torch.stack(
+        [env.step(_upward_action(n)).info["truth"].throttle.clone() for _ in range(10)]
+    )
+    assert bool((throttles[0] > 0).all())
+    assert bool((throttles.diff(dim=0) >= 0).all())
+    assert bool((throttles[-1] > throttles[0]).all())
+
+    # A lateral command deflects the actual gimbal (slew + lag), and the reward
+    # sees the actual throttle rather than a permanently-zero placeholder.
+    lateral = _upward_action(n)
+    lateral[:, 0] = 2.0
+    before = env.truth.gimbal.abs().max()
+    result = env.step(lateral)
+    assert float(result.info["truth"].gimbal.abs().max()) > float(before)
+    assert bool((result.info["debug"]["reward"]["throttle"] < 0).all())
+
+
+def test_reset_clears_actuator_state(cfg: AppConfig) -> None:
+    env = make_env(cfg)
+    env.reset(0)
+    env.step(_upward_action(cfg.env.n_envs))
+    assert bool((env.truth.throttle > 0).all())
+
+    env.reset(0)
+
+    assert bool((env.truth.throttle == 0).all())
+    assert bool((env.truth.gimbal == 0).all())

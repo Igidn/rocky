@@ -1,37 +1,3 @@
-"""Per-step reward model (SPEC §7.4).
-
-The reward is a *dense* sum of mode-weighted tracking costs plus optional
-potential-based shaping and the terminal / crash terms::
-
-    r_t = - w_p · ||p - p_ref||²
-          - w_v · ||v - v_ref||²
-          - w_a · (1 - cos θ_err)
-          - w_w · ||ω||²
-          - w_f · throttle
-          - w_u · ||u - u_prev||²
-          + terminal_bonus · 1[success]
-          - crash_penalty  · 1[crash]
-          + shaping
-
-Design rules honoured here:
-
-* Reward is computed from **truth** state (``state`` / ``prev``); the policy
-  only ever sees the ESKF posterior (SPEC §3.2).
-* ``p_ref`` / ``v_ref`` / ``a_ref`` come from an injected
-  :class:`~solitire.env.types.ReferenceProvider` -- ``env`` never imports
-  ``expert`` (SPEC §8.1, work-split "Boundaries").
-* Per-mode weight overrides (SPEC §7.4 "mode-specific weights") are selected by
-  ``state.mode``; entry prioritises attitude, landing prioritises terminal
-  accuracy.
-* Potential-based shaping ``F = γ·Φ(s') - Φ(s)`` preserves the optimal policy
-  (SPEC §7.4 "potential-based shaping to preserve optimality").
-
-The model is *stateful* only in the cached previous action used for the
-action-rate term; call :meth:`RewardModel.reset` at episode boundaries (the
-environment does this in ``reset``).  Everything else is a pure function of the
-arguments.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
@@ -197,7 +163,7 @@ class RewardBreakdown:
 
 
 class RewardModel:
-    """Mode-conditioned dense reward (SPEC §7.4).
+    """Mode-conditioned dense reward.
 
     Parameters
     ----------
