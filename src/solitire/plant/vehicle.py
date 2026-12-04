@@ -98,7 +98,7 @@ class VehicleParams:
     ) -> VehicleParams:
         """Build params from a :class:`VehicleConfig`, pre-sorting the tables."""
 
-        def tensor(values: list[float]) -> Tensor:
+        def tensor(values: list[float] | list[list[float]]) -> Tensor:
             return torch.as_tensor(values, dtype=dtype, device=device)
 
         def sorted_rows(rows: list[tuple[float, list[float]]]) -> tuple[Tensor, Tensor]:
