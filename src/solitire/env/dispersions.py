@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import Tensor
@@ -145,13 +145,9 @@ def _resolve_seeds(key: object, n: int, device: torch.device, fallback: int) -> 
         if flat.numel() != n:
             raise ValueError(f"key must have 1 or {n} entries, got {flat.numel()}")
         return flat
-    return (
-        int(key)
-        + torch.arange(  # type: ignore[arg-type]
-            n, dtype=torch.int64, device=device
-        )
-        * _ENV_STRIDE
-    )
+    # After the None / Generator / Tensor branches, ``key`` is a scalar seed.
+    seed = int(cast("int | str", key))
+    return seed + torch.arange(n, dtype=torch.int64, device=device) * _ENV_STRIDE
 
 
 def _hash_unit(seeds: Tensor, salt: int) -> Tensor:
@@ -197,7 +193,7 @@ class EpisodeInit:
     """
 
     truth: TruthState
-    params: dict
+    params: dict[str, Tensor]
 
     @property
     def n(self) -> int:
