@@ -258,10 +258,9 @@ class PhaseMachine:
         target = mode
         for src, dst in _SCHEDULE_EXIT.items():
             window = self._windows.get(src)
-            predicate = window.predicate if window is not None else None
-            if predicate is None:
+            if window is None or window.predicate is None:
                 continue
-            holds = self._eval_predicate(predicate, window.target, state, touchdown)
+            holds = self._eval_predicate(window.predicate, window.target, state, touchdown)
             target = torch.where(
                 (mode == int(src)) & holds, torch.full_like(mode, int(dst)), target
             )
