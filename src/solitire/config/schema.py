@@ -200,7 +200,14 @@ class GridFinPoint:
 
 @dataclass
 class GridFinConfig:
-    """Grid-fin geometry and authority tables."""
+    """Grid-fin geometry and authority tables.
+
+    Geometry fields (``mount_x_m``, ``body_radius_m``, ``azimuth_offset_deg``)
+    locate the fins relative to the centre of gravity so the model can turn the
+    tabulated normal force into a body-frame moment.  They default to ``0.0`` /
+    ``45.0`` so a bare config stays valid; the shipped ``aero.json`` sets the
+    reference-vehicle values.
+    """
 
     count: int = 0
     span_m: float = 0.0
@@ -208,6 +215,12 @@ class GridFinConfig:
     area_m2: float = 0.0
     max_deflection_rad: float = 0.0
     hinge_torque_nm: float = 0.0
+    # Axial CG -> fin centre-of-pressure distance along body +X (m).
+    mount_x_m: float = 0.0
+    # Body radius at the fin root (m); fin CP sits at body_radius + span/2.
+    body_radius_m: float = 0.0
+    # Clocking of the first fin about body +X, degrees (45 -> X-pattern).
+    azimuth_offset_deg: float = 45.0
     cl_table: list[GridFinPoint] = field(default_factory=list)
     cd_table: list[GridFinPoint] = field(default_factory=list)
 
