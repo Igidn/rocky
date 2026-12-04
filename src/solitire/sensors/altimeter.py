@@ -15,7 +15,7 @@ _TWO_PI = 2.0 * math.pi
 
 @dataclass
 class AltimeterConfig:
-    """Radar altimeter error parameters (SPEC §6.2).
+    """Radar altimeter error parameters.
 
     The radar altimeter is a low-noise terminal sensor: it only returns a valid
     fix below ``max_range_m`` (the radar horizon), so the ESKF uses it for the
@@ -75,7 +75,7 @@ class AltimeterModel:
 
     ``sample`` is stateless apart from a per-episode call counter that
     decorrelates successive noise/dropout draws; ``reset`` clears it.  Sample at
-    the altimeter rate (20 Hz, terminal only, SPEC §6.2).
+    the altimeter rate (20 Hz, terminal only).
     """
 
     def __init__(self, cfg: AltimeterConfig | None = None) -> None:

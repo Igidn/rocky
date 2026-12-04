@@ -12,10 +12,6 @@ def _state(n: int, *, p=None, dtype=torch.float64):
         s.p = torch.as_tensor(p, dtype=dtype).expand(n, 3).clone()
     return s
 
-
-# -- construction / config ----------------------------------------------------
-
-
 def test_defaults_are_ideal() -> None:
     alt = AltimeterModel()
     assert alt.cfg.noise_std_m == 0.0
@@ -29,10 +25,6 @@ def test_from_config() -> None:
     alt = AltimeterModel.from_config(cfg)
     assert alt.cfg is cfg
 
-
-# -- ideal channel ------------------------------------------------------------
-
-
 def test_altitude_matches_truth_in_range() -> None:
     alt = AltimeterModel()
     # NED z down: p_z = -1000 -> altitude 1000 m, within default 5 km range.
@@ -41,10 +33,6 @@ def test_altitude_matches_truth_in_range() -> None:
     assert reading.altitude.shape == (4,)
     assert torch.allclose(reading.altitude, torch.full((4,), 1000.0, dtype=torch.float64))
     assert bool(reading.valid.all())
-
-
-# -- range gating -------------------------------------------------------------
-
 
 def test_out_of_range_is_invalid() -> None:
     alt = AltimeterModel(AltimeterConfig(max_range_m=2000.0))
@@ -66,18 +54,10 @@ def test_mixed_batch_range_mask() -> None:
     reading = alt.sample(truth)
     assert reading.valid.tolist() == [True, False]
 
-
-# -- bias ---------------------------------------------------------------------
-
-
 def test_bias_applied() -> None:
     alt = AltimeterModel(AltimeterConfig(bias_m=2.0))
     reading = alt.sample(_state(1, p=[0.0, 0.0, -500.0]))
     assert torch.allclose(reading.altitude[0], torch.tensor(502.0, dtype=torch.float64))
-
-
-# -- noise / determinism ------------------------------------------------------
-
 
 def test_noise_changes_reading_and_is_deterministic() -> None:
     cfg = AltimeterConfig(noise_std_m=0.5)
@@ -115,9 +95,6 @@ def test_zero_noise_is_exact_even_with_key() -> None:
     assert torch.equal(a.altitude, b.altitude)
 
 
-# -- dropout ------------------------------------------------------------------
-
-
 def test_dropout_flags_invalid() -> None:
     alt = AltimeterModel(AltimeterConfig(dropout_prob=1.0))
     reading = alt.sample(_state(4, p=[0.0, 0.0, -100.0]), torch.arange(4))
@@ -131,9 +108,6 @@ def test_dropout_is_deterministic() -> None:
     a = AltimeterModel(cfg).sample(truth, key)
     b = AltimeterModel(cfg).sample(truth, key)
     assert torch.equal(a.valid, b.valid)
-
-
-# -- batching / reset / dtype -------------------------------------------------
 
 
 def test_batched_matches_scalar() -> None:
@@ -186,10 +160,6 @@ def test_to_device() -> None:
     moved = reading.to("cpu")
     assert moved.altitude.device == torch.device("cpu")
     assert moved.valid.device == torch.device("cpu")
-
-
-# -- review follow-ups --------------------------------------------------------
-
 
 def test_generator_key_is_deterministic() -> None:
     cfg = AltimeterConfig(noise_std_m=0.5)

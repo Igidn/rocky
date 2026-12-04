@@ -31,19 +31,11 @@ def wind_cfg() -> WindConfig:
 def atm(atm_cfg: AtmosphereConfig) -> Atmosphere:
     return Atmosphere.from_config(atm_cfg)
 
-
-# -- config -------------------------------------------------------------------
-
-
 def test_aero_config_loads_and_validates() -> None:
     cfg = load_config()
     validate_config(cfg)  # must accept the shipped aero.json
     assert cfg.aero.atmosphere.sea_level_pressure_pa > 0.0
     assert cfg.aero.wind.mean_speed_m_s >= 0.0
-
-
-# -- ISA sea level ------------------------------------------------------------
-
 
 def test_sea_level_matches_standard(atm: Atmosphere) -> None:
     air = atm(torch.tensor([0.0], dtype=torch.float64))
@@ -66,10 +58,6 @@ def test_temperature_isothermal_above_tropopause(atm: Atmosphere) -> None:
     temp = atm(alt).temperature
     assert torch.allclose(temp, torch.full_like(temp, temp[0]))
 
-
-# -- monotonicity / clamping --------------------------------------------------
-
-
 def test_density_and_pressure_decrease_with_altitude(atm: Atmosphere) -> None:
     alt = torch.linspace(0.0, 100_000.0, 21, dtype=torch.float64)
     air = atm(alt)
@@ -88,10 +76,6 @@ def test_altitude_clamped_to_range(atm: Atmosphere) -> None:
     high = Atmosphere(cfg)(torch.tensor([500_000.0], dtype=torch.float64))
     top = Atmosphere(cfg)(torch.tensor([140_000.0], dtype=torch.float64))
     assert high.rho.item() == pytest.approx(top.rho.item())
-
-
-# -- batching / dtype ---------------------------------------------------------
-
 
 def test_batched_matches_scalar(atm: Atmosphere) -> None:
     alt = torch.tensor([0.0, 5_000.0, 11_000.0, 40_000.0], dtype=torch.float64)
@@ -130,10 +114,6 @@ def test_isothermal_when_lapse_disabled() -> None:
     assert air.temperature[0].item() == pytest.approx(air.temperature[1].item())
     expected = 101325.0 * math.exp(-9.80665 * 30_000.0 / (287.05287 * 288.15))
     assert air.pressure[1].item() == pytest.approx(expected, rel=1e-9)
-
-
-# -- wind ---------------------------------------------------------------------
-
 
 def test_wind_shape_and_determinism(wind_cfg: WindConfig) -> None:
     wf = WindField.from_config(wind_cfg)

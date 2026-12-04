@@ -14,10 +14,6 @@ def _state(n: int, *, p=None, t=None, dtype=torch.float64):
         s.t = torch.as_tensor(t, dtype=dtype).expand(n).clone()
     return s
 
-
-# -- construction / config ----------------------------------------------------
-
-
 def test_defaults_are_ideal() -> None:
     baro = BaroModel()
     assert baro.cfg.noise_std_m == 0.0
@@ -31,10 +27,6 @@ def test_from_config() -> None:
     baro = BaroModel.from_config(cfg)
     assert baro.cfg is cfg
 
-
-# -- ideal channel ------------------------------------------------------------
-
-
 def test_altitude_matches_truth() -> None:
     baro = BaroModel()
     # NED z down: p_z = -1000 -> altitude 1000 m.
@@ -43,10 +35,6 @@ def test_altitude_matches_truth() -> None:
     assert reading.altitude.shape == (4,)
     assert torch.allclose(reading.altitude, torch.full((4,), 1000.0, dtype=torch.float64))
     assert bool(reading.valid.all())
-
-
-# -- bias / drift -------------------------------------------------------------
-
 
 def test_bias_applied() -> None:
     baro = BaroModel(BaroConfig(bias_m=10.0))
@@ -59,10 +47,6 @@ def test_drift_applied_over_time() -> None:
     reading = baro.sample(_state(1, p=[0.0, 0.0, 0.0], t=10.0))
     # altitude 0 + drift 2 m/s * 10 s = 20 m.
     assert torch.allclose(reading.altitude[0], torch.tensor(20.0, dtype=torch.float64))
-
-
-# -- noise / determinism ------------------------------------------------------
-
 
 def test_noise_changes_reading_and_is_deterministic() -> None:
     cfg = BaroConfig(noise_std_m=1.0)
@@ -99,10 +83,6 @@ def test_zero_noise_is_exact_even_with_key() -> None:
     b = baro.sample(truth, torch.tensor([3, 4]))
     assert torch.equal(a.altitude, b.altitude)
 
-
-# -- dropout ------------------------------------------------------------------
-
-
 def test_dropout_flags_invalid() -> None:
     baro = BaroModel(BaroConfig(dropout_prob=1.0))
     reading = baro.sample(_state(4, p=[0.0, 0.0, -100.0]), torch.arange(4))
@@ -122,10 +102,6 @@ def test_dropout_is_deterministic() -> None:
     a = BaroModel(cfg).sample(truth, key)
     b = BaroModel(cfg).sample(truth, key)
     assert torch.equal(a.valid, b.valid)
-
-
-# -- batching / reset / dtype -------------------------------------------------
-
 
 def test_batched_matches_scalar() -> None:
     baro = BaroModel(BaroConfig(noise_std_m=0.5))
@@ -177,10 +153,6 @@ def test_to_device() -> None:
     moved = reading.to("cpu")
     assert moved.altitude.device == torch.device("cpu")
     assert moved.valid.device == torch.device("cpu")
-
-
-# -- review follow-ups --------------------------------------------------------
-
 
 def test_generator_key_is_deterministic() -> None:
     cfg = BaroConfig(noise_std_m=1.0)

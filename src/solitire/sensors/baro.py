@@ -15,7 +15,7 @@ _TWO_PI = 2.0 * math.pi
 
 @dataclass
 class BaroConfig:
-    """Barometric altimeter error parameters (SPEC §6.2).
+    """Barometric altimeter error parameters.
 
     The barometer reports geometric altitude (up, metres) derived from static
     pressure.  ``noise_std_m`` is the per-sample white noise standard deviation,
@@ -73,7 +73,7 @@ class BaroModel:
 
     ``sample`` is stateless apart from a per-episode call counter that
     decorrelates successive noise/dropout draws; ``reset`` clears it.  Sample at
-    the baro rate (50 Hz, SPEC §6.2).
+    the baro rate.
     """
 
     def __init__(self, cfg: BaroConfig | None = None) -> None:
