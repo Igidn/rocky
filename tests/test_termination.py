@@ -59,19 +59,11 @@ def _state(
 def _checker() -> TerminationChecker:
     return TerminationChecker(TerminationConfig())
 
-
-# -- nominal ---------------------------------------------------------------
-
-
 def test_nominal_flight_has_no_flags() -> None:
     s = _state(p=[0.0, 0.0, -10_000.0], v=[100.0, 0.0, -200.0])
     flags = _checker().flags(s)
     assert not flags.terminated.any()
     assert not flags.truncated.any()
-
-
-# -- termination -----------------------------------------------------------
-
 
 def test_terminal_mode_is_touchdown() -> None:
     s = _state(mode=int(Mode.TERMINAL), p=[0.0, 0.0, 0.0], v=[0.0, 0.0, 0.0])
@@ -233,10 +225,6 @@ def test_max_episode_time_terminates() -> None:
     assert flags.max_time.item()
     assert flags.terminated.item()
 
-
-# -- truncation ------------------------------------------------------------
-
-
 def test_past_legal_window_truncates() -> None:
     # ASCENT window is [0, 120] s in the shipped config.
     s = _state(mode=int(Mode.ASCENT), t_phase=121.0)
@@ -296,10 +284,6 @@ def test_env_episode_limit_is_respected() -> None:
     cfg = AppConfig(env=EnvConfig(max_episode_time_s=100.0))
     s = _state(t=150.0, mode=int(Mode.AERO_DESCENT), t_phase=10.0)
     assert TerminationChecker(cfg).flags(s).max_time.item()
-
-
-# -- batching / interface --------------------------------------------------
-
 
 def test_batched_environments_are_independent() -> None:
     s = _state(n=3, mode=int(Mode.LANDING_BURN), p=[0.0, 0.0, 0.0], v=[0.0, 0.0, 0.0])

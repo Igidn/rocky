@@ -1,25 +1,3 @@
-"""Episode termination / truncation (SPEC §5.5, §5.8, §2).
-
-The environment step ends in one of two ways:
-
-* **terminated** -- a true episode end: a stable touchdown, a crash, fuel
-  exhaustion, or the maximum episode time (SPEC §5.8 "Termination on touchdown,
-  crash, or max time").
-* **truncated** -- an artificial cut: the vehicle left the legal envelope
-  (missed a phase window) or exceeded the altitude bound (SPEC §5.8
-  "Truncation on mode violations (e.g., late ignition, out-of-envelope)").
-
-Sensed stable contact is owned by :class:`~solitire.plant.contact.ContactModel`
-and fed through :class:`~solitire.env.phase.PhaseMachine`, which moves the state
-to :class:`~solitire.env.phase.Mode` ``TERMINAL``.  This checker therefore treats
-``mode == TERMINAL`` as the touchdown signal and only needs to catch the failures
-that never reach it: a hard impact, a tip-over, and propellant exhaustion.
-
-The checker is a pure function of the truth state plus configuration -- it keeps
-no per-episode state -- so it is safe to call once per policy step for the whole
-batch.
-"""
-
 from __future__ import annotations
 
 import math
@@ -105,7 +83,7 @@ class TerminationFlags:
     ``touchdown`` / ``crash`` / ``fuel_exhausted`` / ``max_time`` make up
     :attr:`terminated`; ``out_of_window`` / ``out_of_bounds`` make up
     :attr:`truncated`.  Keeping the causes separate lets the environment log a
-    failure taxonomy (SPEC §9) and lets the reward model pay the terminal bonus
+    failure taxonomy and lets the reward model pay the terminal bonus
     only on a real touchdown.
     """
 
@@ -151,7 +129,7 @@ class TerminationFlags:
 
 
 class TerminationChecker:
-    """Decide when a batched episode ends (SPEC §5.8).
+    """Decide when a batched episode ends.
 
     Parameters
     ----------
@@ -284,8 +262,6 @@ class TerminationChecker:
         """Return ``(terminated, truncated)`` boolean ``(N,)`` tensors."""
         flags = self.flags(state, events, cfg)
         return flags.terminated, flags.truncated
-
-    # -- internals ---------------------------------------------------------
 
     @staticmethod
     def _window_max(mode: Tensor, env: EnvConfig | None, dtype: torch.dtype) -> Tensor:
