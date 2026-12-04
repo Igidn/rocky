@@ -188,7 +188,6 @@ class VehicleModel:
         )
         return cls(params)
 
-    # -- convenience accessors -------------------------------------------------
 
     @property
     def dry_mass_kg(self) -> float:
@@ -215,8 +214,6 @@ class VehicleModel:
     @property
     def max_throttle(self) -> float:
         return self.params.max_throttle
-
-    # -- mass properties -------------------------------------------------------
 
     def _propellant_fraction(self, m_prop: Tensor) -> Tensor:
         prop = self.params.propellant_mass_kg
@@ -250,8 +247,6 @@ class VehicleModel:
             iyy = m * (3.0 * r * r + length * length) / 12.0  # transverse
             diag = torch.stack((ixx, iyy, iyy), dim=-1)
         return torch.diag_embed(diag)
-
-    # -- propulsion ------------------------------------------------------------
 
     def _pressure_ratio(self, alt: Tensor) -> Tensor:
         """Ambient pressure ratio ``p / p0 = exp(-alt / H)`` (clamped at 1)."""

@@ -328,7 +328,6 @@ class RewardModel:
             crash=crash_term,
         )
 
-    # -- internals ---------------------------------------------------------
 
     def _reference(
         self, ref: Any, state: TruthState, n: int, device: torch.device, dtype: torch.dtype

@@ -296,7 +296,7 @@ def sample_dispersions(
 
     seeds = _resolve_seeds(key, n, device, _resolve_seed(cfg))
 
-    # -- vehicle / environment dispersions ---------------------------------- #
+
     mass_scale = 1.0 + _symmetric(seeds, _MASS, disp.mass_fraction_pct / 100.0, dtype)
     thrust_scale = 1.0 + _symmetric(seeds, _THRUST, disp.thrust_pct / 100.0, dtype)
     isp_scale = 1.0 + _symmetric(seeds, _ISP, disp.isp_pct / 100.0, dtype)
@@ -307,7 +307,7 @@ def sample_dispersions(
     wind_direction_deg = _uniform(seeds, _WIND_DIR, dtype) * 360.0
     gust_intensity = _uniform(seeds, _WIND_GUST, dtype) * _GUST_FRACTION * wind_speed
 
-    # -- initial state dispersions ------------------------------------------ #
+
     pos_std = float(disp.initial_position_std_m)
     vel_std = float(disp.initial_velocity_std_m_s)
     position = torch.stack(
