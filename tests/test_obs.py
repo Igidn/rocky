@@ -15,7 +15,9 @@ from solitire.env.phase import Mode, PhaseEvents
 from solitire.plant.state import zeros_state
 
 
-def _nav(n: int, *, p=None, v=None, q=None, w=None, p_diag=None, innovation=None, nis=None):
+def _nav(
+    n: int, *, p=None, v=None, q=None, w=None, p_diag=None, innovation=None, nis=None, wind=None
+):
     """Duck-typed stand-in for ``nav.eskf.NavState`` (env never imports nav)."""
     def col(value, dim, default):
         if value is None:
@@ -34,6 +36,7 @@ def _nav(n: int, *, p=None, v=None, q=None, w=None, p_diag=None, innovation=None
         nis=torch.zeros(n, dtype=torch.float64) if nis is None else torch.as_tensor(
             nis, dtype=torch.float64
         ).reshape(n),
+        wind=col(wind, 3, 0.0),
     )
 
 
@@ -99,6 +102,26 @@ def test_altitude_block_is_negative_nav_z() -> None:
     # altitude is the second-to-last-but-3 block; locate via the layout.
     start = sum(dim for _, dim in OBS_BLOCKS[: OBS_BLOCKS.index(("altitude", 1))])
     assert obs.obs[0, start].item() == torch.tensor(4200.0, dtype=torch.float64).item()
+
+
+def test_mach_qdyn_use_air_relative_speed() -> None:
+    # Ground speed is 100 m/s eastward; a 40 m/s eastward wind makes the
+    # air-relative speed 60 m/s.  Mach and q_dyn must reflect 60, not 100.
+    builder = ObservationBuilder(load_config())
+    v = [100.0, 0.0, 0.0]
+
+    def block(obs, name):
+        idx = OBS_BLOCKS.index((name, dict(OBS_BLOCKS)[name]))
+        start = sum(dim for _, dim in OBS_BLOCKS[:idx])
+        return obs.obs[0, start]
+
+    still = builder.build(_truth(1), _nav(1, v=v, wind=[0.0, 0.0, 0.0]), _events(1))
+    windy = builder.build(_truth(1), _nav(1, v=v, wind=[40.0, 0.0, 0.0]), _events(1))
+
+    mach_ratio = block(windy, "mach") / block(still, "mach")
+    qdyn_ratio = block(windy, "dynamic_pressure") / block(still, "dynamic_pressure")
+    assert torch.allclose(mach_ratio, torch.tensor(0.6, dtype=mach_ratio.dtype))
+    assert torch.allclose(qdyn_ratio, torch.tensor(0.36, dtype=qdyn_ratio.dtype))
 
 
 def test_mode_onehot_block() -> None:

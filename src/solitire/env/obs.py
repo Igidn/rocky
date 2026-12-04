@@ -232,9 +232,11 @@ class ObservationBuilder:
         event_flags = self._event_flags(events, n, device, dtype)
 
         altitude = -p_est[:, 2]
-        speed = v_est.norm(dim=-1)
-        mach, q_dyn = self._air_kinematics(altitude, speed, device, dtype)
         wind = _fit(getattr(nav, "wind", None), n, 3, device, dtype)
+        # Mach / q_dyn are air-relative: subtract the wind from the inertial
+        # velocity before taking the magnitude (SPEC §5.4, §7.1).
+        air_speed = (v_est - wind).norm(dim=-1)
+        mach, q_dyn = self._air_kinematics(altitude, air_speed, device, dtype)
 
         raw = torch.cat(
             (
@@ -280,17 +282,22 @@ class ObservationBuilder:
         return torch.cat(cols, dim=1)
 
     def _air_kinematics(
-        self, altitude: Tensor, speed: Tensor, device: torch.device, dtype: torch.dtype
+        self, altitude: Tensor, air_speed: Tensor, device: torch.device, dtype: torch.dtype
     ) -> tuple[Tensor, Tensor]:
-        """Mach number and dynamic pressure from the air-relative speed."""
+        """Mach number and dynamic pressure from the air-relative speed.
+
+        ``air_speed`` is ``|v_ground - v_wind|`` (not the inertial/ground speed):
+        both Mach and ``q_dyn = 0.5 rho v^2`` are defined against the moving air
+        mass, so the wind estimate must be removed first (SPEC §5.4).
+        """
         if self._atmosphere is None:
-            zero = torch.zeros_like(speed)
+            zero = torch.zeros_like(air_speed)
             return zero, zero
         air = self._atmosphere(altitude)
         rho = air.rho.to(device=device, dtype=dtype)
         sound = air.sound_speed.to(device=device, dtype=dtype).clamp_min(_EPS)
-        mach = speed / sound
-        q_dyn = 0.5 * rho * speed * speed
+        mach = air_speed / sound
+        q_dyn = 0.5 * rho * air_speed * air_speed
         return mach, q_dyn
 
     def _normalize(self, raw: Tensor) -> Tensor:
