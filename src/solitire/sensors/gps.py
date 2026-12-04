@@ -88,7 +88,7 @@ class GPSModel:
     ``sample`` is stateless apart from a per-episode call counter that
     decorrelates successive noise/dropout draws; ``reset`` clears it.  The
     environment should call ``reset`` once per episode and then ``sample`` at the
-    GPS rate (10 Hz, SPEC §6.2).
+    GPS rate (10 Hz).
     """
 
     def __init__(self, cfg: GPSConfig | None = None) -> None:
