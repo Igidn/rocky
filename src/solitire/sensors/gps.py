@@ -15,7 +15,7 @@ _TWO_PI = 2.0 * math.pi
 
 @dataclass
 class GPSConfig:
-    """GPS error parameters (SPEC §6.2).
+    """GPS error parameters.
 
     ``position_noise_std_m`` / ``velocity_noise_std_m_s`` are per-axis white
     noise standard deviations.  ``position_bias_m`` / ``velocity_bias_m_s`` are
