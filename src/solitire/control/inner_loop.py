@@ -121,7 +121,7 @@ class InnerLoop:
     """INDI inner loop: inertial-acceleration command -> actuator command.
 
     Inverts a desired inertial acceleration ``a_cmd`` (NED) into throttle,
-    engine gimbal and grid-fin deflection (SPEC §7.2, §3.1).  The required
+    engine gimbal and grid-fin deflection.  The required
     thrust force is ``F = m (a_cmd - g_ned)`` with ``g_ned = [0, 0, +9.80665]``
     (NED, z down).  Its body-frame direction sets the gimbal and its magnitude
     over the altitude-dependent full-throttle thrust sets the throttle.  Below
