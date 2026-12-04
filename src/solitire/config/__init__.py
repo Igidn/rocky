@@ -1,14 +1,8 @@
-"""Configuration package.
-
-Re-exports the schema dataclasses and loader so that
-``from solitire.config import EnvConfig, load_config`` keeps working after the
-old ``solitire/config.py`` module became a package.
-"""
-
 from __future__ import annotations
 
 from .loader import default_config_dir, load_config, validate_config
 from .schema import (
+    KNOWN_PREDICATES,
     AeroConfig,
     AppConfig,
     AtmosphereConfig,
@@ -42,6 +36,7 @@ __all__ = [
     "EnvConfig",
     "GridFinConfig",
     "GridFinPoint",
+    "KNOWN_PREDICATES",
     "MassPoint",
     "NormalizationStats",
     "ObsConfig",

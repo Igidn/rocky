@@ -5,7 +5,15 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .schema import AeroConfig, AppConfig, EnvConfig, RewardConfig, VehicleConfig, build
+from .schema import (
+    KNOWN_PREDICATES,
+    AeroConfig,
+    AppConfig,
+    EnvConfig,
+    RewardConfig,
+    VehicleConfig,
+    build,
+)
 
 __all__ = ["load_config", "validate_config", "default_config_dir"]
 
@@ -116,6 +124,11 @@ def validate_config(cfg: AppConfig) -> AppConfig:
     for window in env.legal_windows:
         if window.max_time_s < window.min_time_s:
             errors.append(f"legal window for mode {window.mode} has max < min")
+        if window.predicate is not None and window.predicate not in KNOWN_PREDICATES:
+            errors.append(
+                f"legal window for mode {window.mode} has unknown predicate "
+                f"{window.predicate!r}; expected one of {sorted(KNOWN_PREDICATES)}"
+            )
 
     term = env.termination
     if term.max_tilt_deg <= 0.0:

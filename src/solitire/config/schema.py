@@ -20,6 +20,7 @@ __all__ = [
     "NormalizationStats",
     "ObsConfig",
     "PhaseWindow",
+    "KNOWN_PREDICATES",
     "RewardConfig",
     "RewardWeights",
     "TerminationConfig",
@@ -233,13 +234,43 @@ class AeroConfig:
     body: BodyAeroConfig = field(default_factory=BodyAeroConfig)
     grid_fin: GridFinConfig = field(default_factory=GridFinConfig)
 
+#: Predicate names understood by :class:`~solitire.env.phase.PhaseMachine`.
+#: A mode's schedule exit fires when its predicate holds (see SPEC §5.6); the
+#: time window is only the *legal envelope* for the learned triggers.
+KNOWN_PREDICATES = frozenset(
+    {
+        "liftoff",
+        "speed_at_least",
+        "speed_at_most",
+        "downrange_at_most",
+        "altitude_at_most",
+        "touchdown",
+    }
+)
+
+
 @dataclass
 class PhaseWindow:
-    """Legal time window for a mode's learned triggers (SPEC §5.6)."""
+    """Legal time window + schedule-exit predicate for a mode (SPEC §5.6).
+
+    ``min_time_s`` / ``max_time_s`` bound the *learned* triggers for the mode
+    (the legal envelope; ``t_phase`` is seconds since the mode was entered).
+    ``predicate`` / ``target`` define the *state* condition that drives the
+    schedule transition out of the mode -- e.g. MECO when inertial speed
+    reaches ``target``.  ``predicate is None`` means the mode has no
+    schedule exit (learned triggers only, or terminal).
+
+    A ``target`` of ``None`` means the numeric threshold has not been decided
+    yet: the predicate is well-defined but *never fires*, so
+    nothing can train against a placeholder value.  Predicates that need no
+    threshold (``liftoff``, ``touchdown``) ignore ``target``.
+    """
 
     mode: int = 0
     min_time_s: float = 0.0
     max_time_s: float = 600.0
+    predicate: str | None = None
+    target: float | None = None
 
 
 @dataclass
@@ -284,7 +315,7 @@ class ObsConfig:
 
 @dataclass
 class ContactConfig:
-    """Ground-contact / landing-leg parameters (SPEC §5.5).
+    """Ground-contact / landing-leg parameters.
 
     Geometry that duplicates the vehicle (``length_m``, ``body_radius_m``) is
     *not* stored here -- :class:`~solitire.plant.contact.ContactModel` reads it
