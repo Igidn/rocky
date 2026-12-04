@@ -179,7 +179,7 @@ def _clamp_cone(direction: Tensor, limit: float) -> tuple[Tensor, Tensor]:
 
 
 class Shield:
-    """Project guidance commands onto the feasible thrust set (SPEC §7.6).
+    """Project guidance commands onto the feasible thrust set.
 
     Three limits are enforced on ``a_cmd`` -- the total inertial acceleration,
     gravity included, that the INDI inner loop will later invert:
