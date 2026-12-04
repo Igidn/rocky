@@ -92,7 +92,7 @@ class GridFinCoefficients:
     # Per-fin geometry, each (count,) / (count, 3):
     t_hat: Tensor  # (count, 3) undeflected surface tangent (control direction)
     r_pos: Tensor  # (count, 3) fin CP position relative to CG, body frame
-    fin_sign: Tensor  # (count,) +1 first half / -1 second half (opposing pair)
+    fin_sign: Tensor  # (count,) per-fin deflection sign (+1: opposed fins deflect together)
     fin_channel: Tensor  # (count,) deflection channel index (0 or 1)
 
     @classmethod
@@ -143,7 +143,6 @@ class GridFinCoefficients:
         count = int(cfg.count)
         offset = math.radians(float(cfg.azimuth_offset_deg))
         radius = float(cfg.body_radius_m) + 0.5 * float(cfg.span_m)
-        half = count // 2
         t_hat = torch.zeros((count, 3), dtype=dtype, device=device)
         r_pos = torch.zeros((count, 3), dtype=dtype, device=device)
         fin_sign = torch.ones(count, dtype=dtype, device=device)
@@ -155,7 +154,6 @@ class GridFinCoefficients:
             r_pos[i] = torch.tensor(
                 (float(cfg.mount_x_m), radius * cph, radius * sph), dtype=dtype, device=device
             )
-            fin_sign[i] = 1.0 if i < half else -1.0
             fin_channel[i] = i % 2
 
         return cls(

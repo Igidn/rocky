@@ -32,7 +32,7 @@ class ActuatorCommand:
         convention ``direction = [1, yaw, -pitch]``.
     fin:
         ``(N, 2)`` grid-fin deflection per control channel in radians.  The two
-        channels are driven differentially for pure roll.
+        channels are driven in common mode for pure roll.
     """
 
     throttle: Tensor  # (N,)
@@ -124,10 +124,10 @@ class InnerLoop:
     engine gimbal and grid-fin deflection (SPEC §7.2, §3.1).  The required
     thrust force is ``F = m (a_cmd - g_ned)`` with ``g_ned = [0, 0, +9.80665]``
     (NED, z down).  Its body-frame direction sets the gimbal and its magnitude
-    over the altitude-dependent maximum thrust sets the throttle.  Below the
-    minimum throttle the excess magnitude is bled off by tilting the thrust
+    over the altitude-dependent full-throttle thrust sets the throttle.  Below
+    the minimum throttle the excess magnitude is bled off by tilting the thrust
     (the "throttle bucket"); above the maximum it is clamped in magnitude only.
-    Fins carry pure roll, allocated differentially across the two channels.
+    Fins carry pure roll, allocated in common mode across the two channels.
 
     Parameters
     ----------
@@ -159,23 +159,23 @@ class InnerLoop:
         self._gimbal_limit = gimbal_limit
         self._fin_limit = fin_limit
         # Cache of the vehicle model built from ``cfg`` (compared by identity,
-        # holding a reference so the id cannot be recycled).
+        # holding a reference so the id cannot be recycled) and the device/dtype
+        # it was built for.
         self._cached_cfg: Any = None
+        self._cached_key: tuple[torch.device, torch.dtype] | None = None
         self._cached_vehicle: VehicleModel | None = None
 
     def _resolve_vehicle(self, cfg: Any, vehicle_cfg: Any, state: TruthState) -> VehicleModel:
         if self._vehicle is not None:
             return self._vehicle
-        if self._cached_cfg is cfg and self._cached_vehicle is not None:
+        key = (state.p.device, state.p.dtype)
+        if self._cached_cfg is cfg and self._cached_key == key and self._cached_vehicle is not None:
             return self._cached_vehicle
         if vehicle_cfg is None:
-            raise ValueError(
-                "InnerLoop needs a VehicleModel or a cfg carrying vehicle parameters"
-            )
-        vehicle = VehicleModel.from_config(
-            vehicle_cfg, device=state.p.device, dtype=state.p.dtype
-        )
+            raise ValueError("InnerLoop needs a VehicleModel or a cfg carrying vehicle parameters")
+        vehicle = VehicleModel.from_config(vehicle_cfg, device=state.p.device, dtype=state.p.dtype)
         self._cached_cfg = cfg
+        self._cached_key = key
         self._cached_vehicle = vehicle
         return vehicle
 
@@ -194,12 +194,13 @@ class InnerLoop:
             ``(N, 3)`` desired inertial acceleration in NED, m/s^2.
         roll_cmd:
             ``(N,)`` normalized roll command; ``+/-1`` requests full grid-fin
-            authority (see :meth:`_allocate_fins`).
+            authority.
         state:
             Current plant :class:`TruthState` (uses ``p``, ``q`` and ``m``).
         cfg:
-            ``AppConfig`` or ``VehicleConfig`` (also accepts an atmosphere or
-            grid-fin section for the pieces it carries).
+            ``AppConfig`` or a bare ``VehicleConfig``; the fin limit is read
+            from ``cfg.aero.grid_fin`` (or ``cfg.max_deflection_rad``) when
+            present.  A ``cfg`` without vehicle parameters is rejected.
 
         Returns
         -------
@@ -207,12 +208,16 @@ class InnerLoop:
             ``throttle`` ``(N,)``, ``gimbal`` ``(N, 2)`` and ``fin`` ``(N, 2)``.
         """
         n, device, dtype = state.p.shape[0], state.p.device, state.p.dtype
+        a_cmd = a_cmd.to(device=device, dtype=dtype)
+        roll_cmd = roll_cmd.to(device=device, dtype=dtype)
         if n == 0:
             return ActuatorCommand(
                 throttle=torch.zeros(0, device=device, dtype=dtype),
                 gimbal=torch.zeros((0, 2), device=device, dtype=dtype),
                 fin=torch.zeros((0, 2), device=device, dtype=dtype),
             )
+        if not torch.isfinite(a_cmd).all() or not torch.isfinite(roll_cmd).all():
+            raise ValueError("InnerLoop commands must be finite")
 
         vehicle_cfg = _vehicle_section(cfg)
         g = _gravity(cfg)
@@ -228,32 +233,32 @@ class InnerLoop:
         max_t = resolved(self._max_throttle, "max_throttle", 1.0)
         lo, hi = (min_t, max_t) if min_t <= max_t else (max_t, min_t)
         gimbal_limit = resolved(self._gimbal_limit, "gimbal_limit_rad", 0.0)
-        fin_limit = (
-            float(self._fin_limit) if self._fin_limit is not None else _fin_limit(cfg)
-        )
+        fin_limit = float(self._fin_limit) if self._fin_limit is not None else _fin_limit(cfg)
 
-        # Required thrust force in NED: F = m (a_cmd - g_ned).
+        # Required thrust force in NED: F = m (a_cmd - g_ned).  Mass is clamped
+        # non-negative so a bad state cannot flip the force direction.
+        mass = state.m.clamp_min(0.0)
         gravity = torch.as_tensor([0.0, 0.0, g], device=device, dtype=dtype)
-        force_ned = (a_cmd - gravity) * state.m.unsqueeze(-1)
+        force_ned = (a_cmd - gravity) * mass.unsqueeze(-1)
         force_mag = force_ned.norm(dim=-1)
 
         # Rotate into the body frame and normalize to a thrust direction.
         body_force = rotate(conjugate(state.q), force_ned)
         direction = body_force / body_force.norm(dim=-1, keepdim=True).clamp_min(_EPS)
 
-        # Maximum available thrust at the current (geometric) altitude.
+        # Thrust available at the current (geometric) altitude.  ``thrust_full``
+        # is at throttle 1.0, so ``force_mag / thrust_full`` is a true throttle
+        # fraction regardless of the configured maximum throttle.
         alt = (-state.p[:, 2]).clamp_min(0.0)
-        max_thrust = vehicle.thrust(alt, torch.full_like(alt, hi)).clamp_min(0.0)
+        thrust_full = vehicle.thrust(alt, torch.ones_like(alt)).clamp_min(0.0)
 
-        raw = force_mag / max_thrust.clamp_min(_EPS)
-        engine_off = (force_mag <= _ENGINE_OFF_REL * (state.m.abs() * g + 1.0)) | (
-            max_thrust <= _EPS
-        )
+        raw = force_mag / thrust_full.clamp_min(_EPS)
+        engine_off = (force_mag <= _ENGINE_OFF_REL * (mass * g + 1.0)) | (thrust_full <= _EPS)
 
         # Throttle bucket: below min throttle keep the requested projection but
         # bleed the excess magnitude sideways.
         below = raw < lo
-        cos_theta = (force_mag / (lo * max_thrust).clamp_min(_EPS)).clamp(-1.0, 1.0)
+        cos_theta = (force_mag / (lo * thrust_full).clamp_min(_EPS)).clamp(-1.0, 1.0)
         tilted = _tilt(direction, cos_theta)
         bucketed = below & ~engine_off
         direction = torch.where(bucketed.unsqueeze(-1), tilted, direction)
@@ -264,11 +269,11 @@ class InnerLoop:
         gimbal = _gimbal(direction, gimbal_limit)
         gimbal = torch.where(engine_off.unsqueeze(-1), torch.zeros_like(gimbal), gimbal)
 
-        # Pure roll: differential deflection of the two fin channels.
+        # Pure roll: common-mode deflection of the two fin channels.
         if fin_limit > 0.0:
             deflection = (roll_cmd * fin_limit).clamp(-fin_limit, fin_limit)
         else:
             deflection = torch.zeros_like(roll_cmd)
-        fin = torch.stack((deflection, -deflection), dim=-1)
+        fin = torch.stack((deflection, deflection), dim=-1)
 
         return ActuatorCommand(throttle=throttle, gimbal=gimbal, fin=fin)

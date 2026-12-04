@@ -165,33 +165,38 @@ def test_zero_deflection_is_pure_drag_no_moment(model: GridFinModel) -> None:
     assert torch.allclose(moment, torch.zeros_like(moment), atol=1e-9)
 
 
-def test_deflection_produces_side_force_and_moment(model: GridFinModel) -> None:
+def test_deflection_produces_roll_moment(model: GridFinModel) -> None:
     state = _state(v=[300.0, 0.0, 0.0], fin=[0.2, 0.0])
     force, moment = model.forces_moments(state, _air(), None)
-    # A deflected fin pair produces a side force (Y/Z) and a steering moment.
-    assert force[0, 1].item() != pytest.approx(0.0)
-    assert force[0, 2].item() != pytest.approx(0.0)
-    assert moment[0, 1].item() != pytest.approx(0.0)
-    assert moment[0, 2].item() != pytest.approx(0.0)
+    # Opposing fins in a channel deflect together -> pure roll, no side force.
+    assert force[0, 1].item() == pytest.approx(0.0, abs=1e-9)
+    assert force[0, 2].item() == pytest.approx(0.0, abs=1e-9)
+    assert moment[0, 0].item() != pytest.approx(0.0)
+    assert moment[0, 1].item() == pytest.approx(0.0, abs=1e-9)
+    assert moment[0, 2].item() == pytest.approx(0.0, abs=1e-9)
 
 
-def test_single_channel_has_no_roll_moment(model: GridFinModel) -> None:
-    # Opposing fins in a channel deflect oppositely -> roll cancels exactly.
+def test_single_channel_produces_roll_moment(model: GridFinModel) -> None:
+    # Opposing fins in a channel deflect together -> the roll arms add.
+    rolls = []
     for fin in ([0.2, 0.0], [0.0, 0.2]):
         state = _state(v=[300.0, 0.0, 0.0], fin=fin)
         _, moment = model.forces_moments(state, _air(), None)
-        assert moment[0, 0].item() == pytest.approx(0.0, abs=1e-9)
+        assert moment[0, 0].item() > 0.0
+        assert moment[0, 1:].abs().max().item() == pytest.approx(0.0, abs=1e-9)
+        rolls.append(moment[0, 0].item())
+    # The two channels are symmetric and contribute equally to roll.
+    assert rolls[0] == pytest.approx(rolls[1])
 
 
-def test_channels_are_orthogonal(model: GridFinModel) -> None:
+def test_channels_share_the_roll_axis(model: GridFinModel) -> None:
     v = [300.0, 0.0, 0.0]
     _, m0 = model.forces_moments(_state(v=v, fin=[0.2, 0.0]), _air(), None)
     _, m1 = model.forces_moments(_state(v=v, fin=[0.0, 0.2]), _air(), None)
-    # The two steering moments are independent (not parallel).
-    cross = torch.cross(m0[0], m1[0], dim=-1)
-    assert cross.norm().item() > 1.0
-    # ... and orthogonal.
-    assert torch.dot(m0[0], m1[0]).item() == pytest.approx(0.0, abs=1e-6)
+    # Both channels produce a moment about body X only.
+    assert m0[0, 1:].abs().max().item() == pytest.approx(0.0, abs=1e-9)
+    assert m1[0, 1:].abs().max().item() == pytest.approx(0.0, abs=1e-9)
+    assert torch.dot(m0[0], m1[0]).item() > 0.0
 
 
 def test_force_grows_with_airspeed(model: GridFinModel) -> None:
@@ -243,15 +248,12 @@ def test_deterministic(model: GridFinModel) -> None:
     assert torch.equal(a[0], b[0]) and torch.equal(a[1], b[1])
 
 
-def test_x_pattern_force_and_moment_directions(model: GridFinModel) -> None:
-    # X-pattern (45 deg clocking): each channel's side force / steering moment
-    # lies on a diagonal of the body Y-Z plane, with no roll.
+def test_common_mode_is_pure_roll_and_differential_cancels(model: GridFinModel) -> None:
+    # X-pattern (45 deg clocking) with both channels driven together gives a
+    # pure roll moment; driving them oppositely cancels by symmetry.
     v = [300.0, 0.0, 0.0]
-    f0, m0 = model.forces_moments(_state(v=v, fin=[0.2, 0.0]), _air(), None)
-    f1, m1 = model.forces_moments(_state(v=v, fin=[0.0, 0.2]), _air(), None)
-    # Channel 0 -> t0 = (0, -sin45, cos45): force_y = -force_z, moment_y = moment_z.
-    assert f0[0, 1].item() == pytest.approx(-f0[0, 2].item(), rel=1e-9)
-    assert m0[0, 1].item() == pytest.approx(m0[0, 2].item(), rel=1e-9)
-    # Channel 1 -> t1 = (0, -sin135, cos135): force_y = force_z, moment_y = -moment_z.
-    assert f1[0, 1].item() == pytest.approx(f1[0, 2].item(), rel=1e-9)
-    assert m1[0, 1].item() == pytest.approx(-m1[0, 2].item(), rel=1e-9)
+    _, common = model.forces_moments(_state(v=v, fin=[0.2, 0.2]), _air(), None)
+    _, differential = model.forces_moments(_state(v=v, fin=[0.2, -0.2]), _air(), None)
+    assert common[0, 0].item() > 0.0
+    assert common[0, 1:].abs().max().item() == pytest.approx(0.0, abs=1e-9)
+    assert torch.allclose(differential, torch.zeros_like(differential), atol=1e-9)
