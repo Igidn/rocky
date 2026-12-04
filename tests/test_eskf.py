@@ -112,15 +112,28 @@ def test_predict_with_accelerometer_kinematics() -> None:
     assert torch.allclose(ekf.p[0, 0], torch.tensor(5e-5, dtype=torch.float64))
 
 
-def test_predict_uses_commanded_acceleration() -> None:
+def test_predict_uses_commanded_specific_force() -> None:
     class Cmd:
-        accel_ned = torch.tensor([[0.0, 2.0, 0.0]], dtype=torch.float64)
+        # Non-gravitational specific force (NED); gravity is added internally.
+        specific_force_ned = torch.tensor([[0.0, 2.0, 0.0]], dtype=torch.float64)
 
     ekf = _filter(1)
     ekf.reset(n=1)
     ekf.predict(_rest_imu(1), Cmd(), 0.02)
     assert torch.allclose(ekf.v[0, 1], torch.tensor(0.04, dtype=torch.float64))
     assert torch.allclose(ekf.p[0, 1], torch.tensor(4e-4, dtype=torch.float64))
+
+
+def test_commanded_specific_force_adds_gravity_once() -> None:
+    # B1: specific_force_ned is non-gravitational; gravity must be added exactly
+    # once.  A pure +z specific force of 5 m/s^2 for 1 s -> v_z = 5 + g.
+    class Cmd:
+        specific_force_ned = torch.tensor([[0.0, 0.0, 5.0]], dtype=torch.float64)
+
+    ekf = _filter(1)
+    ekf.reset(n=1)
+    ekf.predict(_rest_imu(1), Cmd(), 1.0)
+    assert torch.allclose(ekf.v[0, 2], torch.tensor(5.0 + G, dtype=torch.float64))
 
 
 def test_predict_zero_dt_is_noop() -> None:
@@ -503,3 +516,211 @@ def test_nav_state_feeds_observation_builder() -> None:
     obs = builder.build(_state(n), ekf.nav_state(), events=None)
     assert obs.obs.shape == (n, OBS_DIM)
     assert torch.isfinite(obs.obs).all()
+
+
+# -- math validation (SPEC §6.4) ---------------------------------------------
+
+
+def _phi_columns_via_covariance(ekf: ESKF, imu: IMUReading, dt: float) -> torch.Tensor:
+    """Extract Phi column-by-column using P = e_i e_i^T and zero process noise.
+
+    With Q = 0 and P = e_i e_i^T, the covariance predict gives
+    ``P' = Phi e_i e_i^T Phi^T``; since ``Phi[i, i] == 1`` for this F, column
+    ``i`` of ``P'`` equals column ``i`` of ``Phi``.
+    """
+    cols = []
+    p, v, q = ekf.p.clone(), ekf.v.clone(), ekf.q.clone()
+    bg, ba = ekf.b_g.clone(), ekf.b_a.clone()
+    for i in range(15):
+        # Restore the nominal state each column (predict advances it).
+        ekf.p, ekf.v, ekf.q = p.clone(), v.clone(), q.clone()
+        ekf.b_g, ekf.b_a = bg.clone(), ba.clone()
+        e = torch.zeros((1, 15), dtype=torch.float64)
+        e[0, i] = 1.0
+        ekf.P = torch.diag_embed(e)
+        ekf.predict(imu, None, dt)
+        cols.append(ekf.P[0, :, i].clone())
+    ekf.p, ekf.v, ekf.q, ekf.b_g, ekf.b_a = p, v, q, bg, ba
+    return torch.stack(cols, dim=1)  # (15,15)
+
+
+def _nonlinear_propagate(
+    p: torch.Tensor,
+    v: torch.Tensor,
+    q: torch.Tensor,
+    bg: torch.Tensor,
+    ba: torch.Tensor,
+    gyro: torch.Tensor,
+    accel: torch.Tensor,
+    g: float,
+    dt: float,
+):
+    """Independent strapdown propagation of a *true* state (no ESKF internals)."""
+    from solitire.quat import boxplus, rotate
+
+    f = accel - ba  # true body specific force
+    a_ned = rotate(q, f)
+    a_ned = a_ned + torch.tensor([0.0, 0.0, g], dtype=a_ned.dtype)
+    p2 = p + v * dt + 0.5 * a_ned * dt * dt
+    v2 = v + a_ned * dt
+    q2 = boxplus(q, (gyro - bg) * dt)
+    return p2, v2, q2, bg, ba
+
+
+def _error_state(p, v, q, bg, ba, p0, v0, q0, bg0, ba0):
+    """True-minus-nominal 15 error state (right-multiplicative attitude)."""
+    from solitire.quat import boxminus
+
+    return torch.cat(
+        (
+            (p - p0).reshape(3),
+            (v - v0).reshape(3),
+            boxminus(q, q0).reshape(3),
+            (bg - bg0).reshape(3),
+            (ba - ba0).reshape(3),
+        )
+    )
+
+
+def test_phi_matches_finite_difference() -> None:
+    # Phi from the ESKF covariance must match a finite-difference of the true
+    # nonlinear propagation.  This is independent of the F construction, so a
+    # sign error anywhere in F fails here.
+    from solitire.quat import normalize
+
+    g = 9.80665
+    dt = 0.01
+    p0 = torch.tensor([10.0, -5.0, -100.0], dtype=torch.float64)
+    v0 = torch.tensor([3.0, 0.5, -2.0], dtype=torch.float64)
+    q0 = normalize(torch.tensor([0.9, 0.1, -0.2, 0.3], dtype=torch.float64))
+    bg0 = torch.tensor([0.01, -0.02, 0.005], dtype=torch.float64)
+    ba0 = torch.tensor([0.05, 0.1, -0.03], dtype=torch.float64)
+    gyro = torch.tensor([0.2, -0.1, 0.05], dtype=torch.float64)
+    accel = torch.tensor([1.0, 0.5, -g + 0.2], dtype=torch.float64)
+
+    imu = IMUReading(gyro=gyro.reshape(1, 3), accel=accel.reshape(1, 3))
+
+    # Zero process noise so P' = Phi P Phi^T exactly.
+    ekf = ESKF(
+        ESKFConfig(
+            accel_noise_density_m_s2=0.0,
+            gyro_noise_density_rad_s=0.0,
+            accel_bias_density_m_s2=0.0,
+            gyro_bias_density_rad_s=0.0,
+        ),
+        n=1,
+        dtype=torch.float64,
+    )
+    ekf.reset(p=p0.reshape(1, 3), v=v0.reshape(1, 3), q=q0.reshape(1, 4))
+    ekf.b_g = bg0.reshape(1, 3).clone()
+    ekf.b_a = ba0.reshape(1, 3).clone()
+
+    phi_eskf = _phi_columns_via_covariance(ekf, imu, dt)
+
+    # Finite-difference Jacobian of the true nonlinear propagation.
+    h = 1e-5
+    phi_fd = torch.zeros((15, 15), dtype=torch.float64)
+    for i in range(15):
+        d = torch.zeros(15, dtype=torch.float64)
+        d[i] = h
+        pt = p0 + d[0:3]
+        vt = v0 + d[3:6]
+        from solitire.quat import boxplus
+
+        qt = boxplus(q0.reshape(1, 4), d[6:9].reshape(1, 3))[0]
+        bgt = bg0 + d[9:12]
+        bat = ba0 + d[12:15]
+        p2, v2, q2, bg2, ba2 = _nonlinear_propagate(pt, vt, qt, bgt, bat, gyro, accel, g, dt)
+        # Nominal (unperturbed) propagation for the error reference.
+        pn, vn, qn, bgn, ban = _nonlinear_propagate(p0, v0, q0, bg0, ba0, gyro, accel, g, dt)
+        e1 = _error_state(p2, v2, q2, bg2, ba2, pn, vn, qn, bgn, ban)
+        phi_fd[:, i] = e1 / h
+
+    assert torch.allclose(phi_eskf, phi_fd, atol=5e-4), (
+        phi_eskf - phi_fd
+    ).abs().max()
+
+
+def test_joseph_form_matches_manual() -> None:
+    # After an update, P must equal the Joseph expression computed by hand from
+    # the pre-update P (this fails if the K R K^T term is dropped).
+    ekf = _filter(1, gate=False)
+    ekf.reset(state=_state(1, p=[0.0, 0.0, -100.0]))
+    ekf.predict(_rest_imu(1), None, 0.01)  # make P non-trivial
+    P0 = ekf.P.clone()
+
+    H = torch.zeros((1, 15), dtype=torch.float64)
+    H[0, 2] = -1.0
+    R = (0.2 * 0.2) * torch.ones((1, 1, 1), dtype=torch.float64)
+    z = torch.tensor([90.0], dtype=torch.float64)
+
+    S = H @ P0 @ H.transpose(-1, -2) + R
+    K = P0 @ H.transpose(-1, -2) @ torch.linalg.inv(S)
+    eye = torch.eye(15, dtype=torch.float64).reshape(1, 15, 15)
+    IKH = eye - K @ H
+    P_joseph = IKH @ P0 @ IKH.transpose(-1, -2) + K @ R @ K.transpose(-1, -2)
+    P_naive = IKH @ P0 @ IKH.transpose(-1, -2)
+
+    ekf.update(AltimeterReading(altitude=z.reshape(1), valid=torch.ones(1, dtype=torch.bool)))
+
+    assert torch.allclose(ekf.P, P_joseph, atol=1e-9)
+    # Sanity: the K R K^T term is not negligible here, so this is a real check.
+    assert (P_joseph - P_naive).abs().max() > 1e-6
+
+
+def test_error_injection_signs() -> None:
+    # White-box check of the injection step: a known error state must be applied
+    # with the correct sign to p / v / q / b_g / b_a.  Catches a flipped
+    # quaternion (boxplus(q, -δθ)) or bias sign that a covariance-only test
+    # would miss.
+    from solitire.quat import boxplus
+
+    ekf = _filter(1)
+    ekf.reset(n=1)
+    p0, v0, q0 = ekf.p.clone(), ekf.v.clone(), ekf.q.clone()
+    bg0, ba0 = ekf.b_g.clone(), ekf.b_a.clone()
+
+    dx = torch.zeros(1, 15, dtype=torch.float64)
+    dx[0, 0:3] = torch.tensor([0.1, -0.2, 0.3])
+    dx[0, 3:6] = torch.tensor([0.4, 0.5, -0.6])
+    dx[0, 6:9] = torch.tensor([0.01, -0.02, 0.03])
+    dx[0, 9:12] = torch.tensor([1e-3, 2e-3, -3e-3])
+    dx[0, 12:15] = torch.tensor([0.05, -0.06, 0.07])
+
+    ekf._inject(dx)
+    assert torch.allclose(ekf.p, p0 + dx[:, 0:3])
+    assert torch.allclose(ekf.v, v0 + dx[:, 3:6])
+    assert torch.allclose(ekf.q, boxplus(q0, dx[:, 6:9]))
+    assert torch.allclose(ekf.b_g, bg0 + dx[:, 9:12])
+    assert torch.allclose(ekf.b_a, ba0 + dx[:, 12:15])
+
+
+def test_nis_consistency() -> None:
+    # SPEC §6.4: with a correct noise model the mean NIS of accepted fixes is
+    # ~ chi-square(dof).  Static truth at the origin + zero-mean GPS noise ->
+    # mean NIS ~ 6 (start at the truth so there is no rejection transient).
+    ekf = _filter(1)
+    ekf.reset(n=1)
+    gen = torch.Generator().manual_seed(0)
+    pos_std = torch.tensor([1.0, 1.0, 1.0], dtype=torch.float64)
+    vel_std = torch.tensor([0.5, 0.5, 0.5], dtype=torch.float64)
+    nis_hist = []
+    for _ in range(400):
+        ekf.predict(_rest_imu(1), None, 0.01)
+        z_p = torch.zeros(1, 3, dtype=torch.float64) + torch.randn(
+            1, 3, generator=gen, dtype=torch.float64
+        ) * pos_std
+        z_v = torch.zeros(1, 3, dtype=torch.float64) + torch.randn(
+            1, 3, generator=gen, dtype=torch.float64
+        ) * vel_std
+        ekf.update(GPSReading(position=z_p, velocity=z_v, valid=torch.ones(1, dtype=torch.bool)))
+        nis_hist.append(float(ekf.nav_state().nis[0]))
+    mean_nis = sum(nis_hist) / len(nis_hist)
+    assert 3.0 < mean_nis < 9.0, mean_nis
+
+
+def test_gate_prob_changes_threshold() -> None:
+    hi = ESKFConfig(gate_prob=0.999).chi2_threshold(3)
+    lo = ESKFConfig(gate_prob=0.50).chi2_threshold(3)
+    assert hi > lo
+    assert abs(hi - 16.2662) < 1e-3

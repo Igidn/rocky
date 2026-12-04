@@ -8,10 +8,12 @@ The filter is a deterministic, batched 15-state error-state ESKF:
   *multiplicative* (right-multiplicative, ``q_true = q ⊗ Exp(δθ)``), so the
   quaternion always stays on the unit sphere.
 * **Propagation** (:meth:`ESKF.predict`) is strapdown INS mechanisation driven
-  by the IMU.  When the caller supplies a *known* commanded acceleration
-  (``cmd.accel_ned`` -- the dominant, thrust-derived specific force) it is used
-  as the propagation input, realising SPEC §6.3 "use commanded thrust as a known
-  input in propagation to subtract the dominant specific force".
+  by the IMU.  When the caller supplies a *known* commanded specific force
+  (``cmd.specific_force_ned`` -- the non-gravitational, thrust-derived specific
+  force, NED) it is used as the propagation input, realising SPEC §6.3 "use
+  commanded thrust as a known input in propagation to subtract the dominant
+  specific force".  Gravity is added internally, so ``specific_force_ned`` is
+  *not* an inertial acceleration (do not include gravity in it).
 * **Updates** (:meth:`ESKF.update`) accept any aiding reading -- ``GPSReading``
   (position + velocity), ``BaroReading`` or ``AltimeterReading`` (both report
   geometric **altitude** directly, matching the SPEC §6.2 measurement column).
@@ -24,6 +26,7 @@ deterministic for a fixed sequence of calls (no hidden RNG).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,7 +34,7 @@ import torch
 from torch import Tensor
 
 from ..plant.state import TruthState
-from ..quat import boxplus, normalize, rotate, skew, to_matrix
+from ..quat import boxplus, conjugate, normalize, rotate, skew, to_matrix
 from ..sensors.altimeter import AltimeterReading
 from ..sensors.baro import BaroReading
 from ..sensors.gps import GPSReading
@@ -96,14 +99,20 @@ class ESKFConfig:
     gravity_m_s2: float = 9.80665
     gate: bool = True
     gate_prob: float = 0.999
-    seed: int = 0
 
     def chi2_threshold(self, dof: int) -> float:
-        """Acceptance threshold for a ``dof``-dimensional innovation."""
-        if dof in _CHI2_999:
+        """Acceptance threshold for a ``dof``-dimensional innovation.
+
+        Uses the exact 99.9% table when ``gate_prob == 0.999`` (the default),
+        otherwise a Wilson-Hilferty approximation of the chi-square quantile so
+        that ``gate_prob`` is a meaningful tuning knob.
+        """
+        if self.gate_prob == 0.999 and dof in _CHI2_999:
             return _CHI2_999[dof]
-        # Fallback for an unusual dimension: conservative large value.
-        return _CHI2_999[max(_CHI2_999)] + 2.0 * dof
+        z = float(torch.special.ndtri(torch.tensor(self.gate_prob, dtype=torch.float64)))
+        k = float(dof)
+        t = 1.0 - 2.0 / (9.0 * k) + z * math.sqrt(2.0 / (9.0 * k))
+        return k * t**3
 
 
 @dataclass
@@ -271,11 +280,12 @@ class ESKF:
         """Advance the nominal state and covariance one IMU step.
 
         ``imu`` supplies the body-frame gyro / specific-force measurement.
-        ``cmd`` may carry a known commanded inertial acceleration
-        (``cmd.accel_ned``, ``(N, 3)`` NED); when present it is used as the
-        propagation input (SPEC §6.3), otherwise the accelerometer mechanisation
-        ``a_ned = R(q)(f - b_a) + g`` is used.  ``dt`` is the propagation
-        interval (s).
+        ``cmd`` may carry a known commanded **specific force**
+        (``cmd.specific_force_ned``, ``(N, 3)`` NED, non-gravitational -- gravity
+        is added internally, so do *not* include it).  When present it is used as
+        the propagation input (SPEC §6.3), otherwise the accelerometer
+        mechanisation ``a_ned = R(q)(f - b_a) + g`` is used.  ``dt`` is the
+        propagation interval (s).
         """
         n = self._n
         if n == 0:
@@ -292,9 +302,12 @@ class ESKF:
         g_ned = torch.zeros((n, 3), device=dev, dtype=dt_)
         g_ned[:, 2] = self.cfg.gravity_m_s2
 
-        known = getattr(cmd, "accel_ned", None) if cmd is not None else None
+        known = getattr(cmd, "specific_force_ned", None) if cmd is not None else None
         if known is not None:
-            a_ned = torch.as_tensor(known, device=dev, dtype=dt_).reshape(n, 3) + g_ned
+            specific_force_ned = torch.as_tensor(known, device=dev, dtype=dt_).reshape(n, 3)
+            a_ned = specific_force_ned + g_ned
+            # Keep the linearisation consistent with the nominal input.
+            f = rotate(conjugate(self.q), specific_force_ned)
         else:
             a_ned = rotate(self.q, f) + g_ned
 
@@ -434,9 +447,8 @@ class ESKF:
         self._reject_total = self._reject_total + self._rejected.to(self._reject_total.dtype)
 
         # Commit accepted environments only.
-        af = accept.to(dt_)
         self.P = torch.where(accept.reshape(n, 1, 1), P_new, self.P)
-        dx = dx * af.unsqueeze(-1)
+        dx = torch.where(accept.reshape(n, 1), dx, torch.zeros_like(dx))
         self._inject(dx)
         self._symmetrize()
 
