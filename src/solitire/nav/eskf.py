@@ -374,6 +374,7 @@ class ESKF:
         if n == 0:
             return
         mask_t = self._mask(mask, n)
+        prev_rejected = self._rejected if mask_t is not None else None
         if isinstance(meas, GPSReading):
             self._update_gps(meas, mask_t)
         elif isinstance(meas, BaroReading):
@@ -384,6 +385,10 @@ class ESKF:
             )
         else:
             raise TypeError(f"unsupported measurement type {type(meas).__name__}")
+        if mask_t is not None:
+            # Rows outside the mask were not measured: keep their last-update
+            # rejection flag instead of clearing it to "accepted".
+            self._rejected = torch.where(mask_t, self._rejected, prev_rejected)
 
     def _mask(self, mask: Any, n: int) -> Tensor | None:
         """Normalise an optional update mask to bool ``[N]`` (``None`` = all)."""
