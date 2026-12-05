@@ -203,7 +203,7 @@ class ExpertTrajectory:
         Works for any query shape: the result has shape ``query.shape + (C,)``
         where ``C`` is the trailing dimension of ``values``.
         """
-        times = self.t
+        times = self.t.contiguous()
         if times.numel() == 1:
             return values[0].expand(*query.shape, values.shape[-1])
 
