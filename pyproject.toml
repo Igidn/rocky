@@ -16,6 +16,29 @@ train = [
     "wandb>=0.17",
     "tensorboard>=2.16",
 ]
+expert = [
+    "casadi>=3.6",
+    # acados is built from source and installed outside the package manager.
+]
+policy = [
+    "mamba-ssm>=2.2",
+]
+render = [
+    "pyarrow>=17.0",
+    "mcap>=1.1",
+    "rerun-sdk>=0.20",
+    "alembic>=1.13",
+    "usd-core>=24.8",
+]
+logging = [
+    "wandb>=0.17",
+    "tensorboard>=2.16",
+]
+eval = [
+    "pandas>=2.2",
+    "pyarrow>=17.0",
+    "scipy>=1.13",
+]
 
 [build-system]
 requires = ["hatchling"]
