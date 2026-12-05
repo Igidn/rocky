@@ -11,20 +11,28 @@ __all__ = [
     "AtmosphereConfig",
     "BodyAeroConfig",
     "CdPoint",
+    "BCConfig",
     "ContactConfig",
+    "CurriculumConfig",
     "DispersionConfig",
+    "DistillConfig",
     "EnvConfig",
+    "EvalConfig",
     "GridFinConfig",
     "GridFinPoint",
     "MassPoint",
     "NormalizationStats",
     "ObsConfig",
+    "PPOConfig",
     "PhaseWindow",
+    "PolicyConfig",
+    "RenderConfig",
     "KNOWN_PREDICATES",
     "RewardConfig",
     "RewardWeights",
     "TerminationConfig",
     "ThrustPoint",
+    "TrainConfig",
     "VehicleConfig",
     "WindConfig",
 ]
@@ -398,6 +406,121 @@ class RewardConfig:
 
 
 @dataclass
+class PolicyConfig:
+    """Sequence-policy trunk and heads (SPEC §7.3).
+
+    ``trunk`` selects the memory mechanism (``mlp``, ``gru``, ``mamba`` or
+    ``transformer``); ``context_window`` is the truncated-BPTT horizon and
+    ``trigger_hz`` the rate of the discrete event-trigger head.
+    """
+
+    trunk: str = "gru"
+    hidden_size: int = 128
+    num_layers: int = 2
+    context_window: int = 256
+    trigger_hz: float = 5.0
+    dropout: float = 0.0
+    obs_dim: int = 80
+    action_dim: int = 5
+    mode_dim: int = 8
+
+
+@dataclass
+class PPOConfig:
+    """PPO fine-tuning hyper-parameters (SPEC §8.2)."""
+
+    learning_rate: float = 3.0e-4
+    learning_rate_end: float = 1.0e-4
+    clip: float = 0.2
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    epochs: int = 10
+    minibatch_size: int = 256
+    rollout_steps: int = 512
+    entropy_coef: float = 0.01
+    value_coef: float = 0.5
+    max_grad_norm: float = 0.5
+    kl_coef: float = 0.1
+    target_kl: float = 0.02
+
+
+@dataclass
+class BCConfig:
+    """Behaviour-cloning warm start on the expert library (SPEC §8.2)."""
+
+    learning_rate: float = 3.0e-4
+    epochs: int = 10
+    batch_size: int = 256
+    weight_decay: float = 1.0e-4
+    kl_coef: float = 0.1
+
+
+@dataclass
+class DistillConfig:
+    """Privileged-teacher to student distillation (SPEC §8.2)."""
+
+    learning_rate: float = 1.0e-4
+    epochs: int = 10
+    batch_size: int = 256
+    temperature: float = 1.0
+    kl_weight: float = 1.0
+
+
+@dataclass
+class CurriculumConfig:
+    """Curriculum stages and advancement rule (SPEC §8.3)."""
+
+    stages: list[str] = field(default_factory=lambda: ["C0", "C1", "C2", "C3", "C4", "C5"])
+    success_threshold: float = 0.9
+    eval_episodes: int = 200
+    min_steps_per_stage: int = 10_000
+
+
+@dataclass
+class EvalConfig:
+    """Monte-Carlo evaluation settings and success gates (SPEC §2, §9)."""
+
+    episodes: int = 1000
+    seeds: int = 3
+    deterministic: bool = True
+    max_vertical_speed_m_s: float = 2.0
+    max_horizontal_speed_m_s: float = 1.0
+    max_position_error_m: float = 5.0
+    max_tilt_deg: float = 5.0
+
+
+@dataclass
+class RenderConfig:
+    """Log-to-video rendering settings (SPEC §10.2)."""
+
+    fps: int = 60
+    resolution: list[int] = field(default_factory=lambda: [1920, 1080])
+    output_dir: str = "outputs/render"
+    camera: str = "chase"
+    motion_blur: bool = True
+    format: str = "mp4"
+
+
+@dataclass
+class TrainConfig:
+    """Training, evaluation and rendering configuration."""
+
+    seed: int = 0
+    device: str = "cpu"
+    total_steps: int = 1_000_000
+    checkpoint_interval: int = 10_000
+    output_dir: str = "outputs/train"
+
+    policy: PolicyConfig = field(default_factory=PolicyConfig)
+    ppo: PPOConfig = field(default_factory=PPOConfig)
+    bc: BCConfig = field(default_factory=BCConfig)
+    distill: DistillConfig = field(default_factory=DistillConfig)
+    curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
+    eval: EvalConfig = field(default_factory=EvalConfig)
+    render: RenderConfig = field(default_factory=RenderConfig)
+
+
+@dataclass
 class AppConfig:
     """Top-level configuration bundle returned by :func:`load_config`."""
 
@@ -405,5 +528,4 @@ class AppConfig:
     aero: AeroConfig = field(default_factory=AeroConfig)
     env: EnvConfig = field(default_factory=EnvConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)
-    # Train config is owned by the train split; kept as raw data for now.
-    train: dict = field(default_factory=dict)
+    train: TrainConfig = field(default_factory=TrainConfig)

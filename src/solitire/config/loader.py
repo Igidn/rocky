@@ -11,6 +11,7 @@ from .schema import (
     AppConfig,
     EnvConfig,
     RewardConfig,
+    TrainConfig,
     VehicleConfig,
     build,
 )
@@ -93,7 +94,7 @@ def load_config(
         aero=build(AeroConfig, raw_aero),
         env=build(EnvConfig, raw_env),
         reward=build(RewardConfig, raw_reward),
-        train=raw_train,
+        train=build(TrainConfig, raw_train),
     )
     return validate_config(cfg)
 
@@ -209,6 +210,66 @@ def validate_config(cfg: AppConfig) -> AppConfig:
         errors.append("env.contact.crush_stroke_m must be >= 0")
     if contact.deck_period_s <= 0.0:
         errors.append("env.contact.deck_period_s must be > 0")
+
+    train = cfg.train
+    policy = train.policy
+    if policy.context_window < 1:
+        errors.append("train.policy.context_window must be >= 1")
+    if policy.hidden_size <= 0:
+        errors.append("train.policy.hidden_size must be > 0")
+    if policy.num_layers < 1:
+        errors.append("train.policy.num_layers must be >= 1")
+    if policy.trigger_hz < 1.0:
+        errors.append("train.policy.trigger_hz must be >= 1")
+
+    ppo = train.ppo
+    if ppo.learning_rate <= 0.0:
+        errors.append("train.ppo.learning_rate must be > 0")
+    if ppo.learning_rate_end <= 0.0:
+        errors.append("train.ppo.learning_rate_end must be > 0")
+    if ppo.clip < 0.0:
+        errors.append("train.ppo.clip must be >= 0")
+    if not 0.0 <= ppo.gamma <= 1.0:
+        errors.append("train.ppo.gamma must be in [0, 1]")
+    if not 0.0 <= ppo.gae_lambda <= 1.0:
+        errors.append("train.ppo.gae_lambda must be in [0, 1]")
+    if ppo.epochs < 1:
+        errors.append("train.ppo.epochs must be >= 1")
+    if ppo.minibatch_size < 1:
+        errors.append("train.ppo.minibatch_size must be >= 1")
+    if ppo.rollout_steps < 1:
+        errors.append("train.ppo.rollout_steps must be >= 1")
+
+    bc = train.bc
+    if bc.learning_rate <= 0.0:
+        errors.append("train.bc.learning_rate must be > 0")
+    if bc.epochs < 1:
+        errors.append("train.bc.epochs must be >= 1")
+    if bc.batch_size < 1:
+        errors.append("train.bc.batch_size must be >= 1")
+
+    distill = train.distill
+    if distill.learning_rate <= 0.0:
+        errors.append("train.distill.learning_rate must be > 0")
+    if distill.epochs < 1:
+        errors.append("train.distill.epochs must be >= 1")
+    if distill.batch_size < 1:
+        errors.append("train.distill.batch_size must be >= 1")
+
+    curriculum = train.curriculum
+    if not 0.0 <= curriculum.success_threshold <= 1.0:
+        errors.append("train.curriculum.success_threshold must be in [0, 1]")
+    if curriculum.eval_episodes < 1:
+        errors.append("train.curriculum.eval_episodes must be >= 1")
+
+    if train.eval.episodes < 1:
+        errors.append("train.eval.episodes must be >= 1")
+
+    render = train.render
+    if render.fps <= 0:
+        errors.append("train.render.fps must be > 0")
+    if not render.resolution or any(r <= 0 for r in render.resolution):
+        errors.append("train.render.resolution entries must be > 0")
 
     if errors:
         raise ValueError("invalid configuration:\n  - " + "\n  - ".join(errors))

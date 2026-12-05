@@ -1,1 +1,70 @@
-{}
+{
+  "seed": 0,
+  "device": "cpu",
+  "total_steps": 1000000,
+  "checkpoint_interval": 10000,
+  "output_dir": "outputs/train",
+  "policy": {
+    "trunk": "gru",
+    "hidden_size": 128,
+    "num_layers": 2,
+    "context_window": 256,
+    "trigger_hz": 5.0,
+    "dropout": 0.0,
+    "obs_dim": 80,
+    "action_dim": 5,
+    "mode_dim": 8
+  },
+  "ppo": {
+    "learning_rate": 0.0003,
+    "learning_rate_end": 0.0001,
+    "clip": 0.2,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "epochs": 10,
+    "minibatch_size": 256,
+    "rollout_steps": 512,
+    "entropy_coef": 0.01,
+    "value_coef": 0.5,
+    "max_grad_norm": 0.5,
+    "kl_coef": 0.1,
+    "target_kl": 0.02
+  },
+  "bc": {
+    "learning_rate": 0.0003,
+    "epochs": 10,
+    "batch_size": 256,
+    "weight_decay": 0.0001,
+    "kl_coef": 0.1
+  },
+  "distill": {
+    "learning_rate": 0.0001,
+    "epochs": 10,
+    "batch_size": 256,
+    "temperature": 1.0,
+    "kl_weight": 1.0
+  },
+  "curriculum": {
+    "stages": ["C0", "C1", "C2", "C3", "C4", "C5"],
+    "success_threshold": 0.9,
+    "eval_episodes": 200,
+    "min_steps_per_stage": 10000
+  },
+  "eval": {
+    "episodes": 1000,
+    "seeds": 3,
+    "deterministic": true,
+    "max_vertical_speed_m_s": 2.0,
+    "max_horizontal_speed_m_s": 1.0,
+    "max_position_error_m": 5.0,
+    "max_tilt_deg": 5.0
+  },
+  "render": {
+    "fps": 60,
+    "resolution": [1920, 1080],
+    "output_dir": "outputs/render",
+    "camera": "chase",
+    "motion_blur": true,
+    "format": "mp4"
+  }
+}
