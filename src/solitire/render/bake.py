@@ -109,7 +109,7 @@ def _blend(a: Any, b: Any, alpha: float, key: str | None = None) -> Any:
     if isinstance(a, Sequence) and isinstance(b, Sequence) and not isinstance(a, str):
         if len(a) != len(b):
             return a
-        if key in _QUAT_KEYS and len(a) == 4 and all(_is_number(v) for v in a + b):
+        if key in _QUAT_KEYS and len(a) == 4 and all(_is_number(v) for v in list(a) + list(b)):
             q0 = torch.as_tensor(a, dtype=torch.float64)
             q1 = torch.as_tensor(b, dtype=torch.float64)
             return slerp(q0, q1, alpha).tolist()
@@ -142,12 +142,18 @@ def decimate(records: list[FrameRecord], fps: float) -> list[FrameRecord]:
     and non-numeric fields keep the value of the preceding record.  The first
     and last records are preserved, and a source at or below ``fps`` is
     returned unchanged rather than upsampled.
+
+    This intentionally differs from :func:`solitire.render.log.decimate`,
+    which only drops samples.  Baking needs frames on an exact grid so that
+    camera and transform tracks share one time base, which requires
+    interpolation (and slerp for attitude); neither function should delegate
+    to the other.
     """
     if fps <= 0:
         raise ValueError(f"fps must be positive, got {fps}")
     records = list(records)
     if len(records) <= 2:
-        return records
+        return list(records)
 
     times = [float(record.t) for record in records]
     if any(b < a for a, b in zip(times, times[1:], strict=False)):
@@ -453,7 +459,7 @@ def _write_npz_arrays(arrays: Mapping[str, Any], path: Path) -> None:
 
 
 def write_npz(scene: BakedScene, path: str | Path) -> None:
-    """Write a baked scene to a compressed-free NPZ archive.
+    """Write a baked scene to an uncompressed NPZ archive.
 
     This is the always-available fallback: it only needs NumPy, and reading it
     back with :func:`numpy.load` returns every tensor under its field name plus
@@ -505,16 +511,21 @@ def write_usd(scene: BakedScene, path: str | Path) -> None:
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
     UsdGeom.Xform.Define(stage, "/World")
     times = [float(t) for t in scene.times]
-    if times:
-        stage.SetStartTimeCode(times[0])
-        stage.SetEndTimeCode(times[-1])
-    stage.SetTimeCodesPerSecond(1.0 / max(times[1] - times[0], _EPS) if len(times) > 1 else 30.0)
+    # Time codes are frame indices: derive the frame rate from the baked grid
+    # so a clip of ``span`` seconds still plays back over ``span`` seconds.
+    fps = 1.0 / max(times[1] - times[0], _EPS) if len(times) > 1 else 30.0
+    time_codes = [(t - times[0]) * fps for t in times]
+    if time_codes:
+        stage.SetStartTimeCode(time_codes[0])
+        stage.SetEndTimeCode(time_codes[-1])
+    stage.SetFramesPerSecond(fps)
+    stage.SetTimeCodesPerSecond(fps)
 
     def sample_xform(prim_path: str, positions: Tensor, quaternions: Tensor) -> None:
         xform = UsdGeom.Xform.Define(stage, prim_path)
         translate = xform.AddTranslateOp()
         orient = xform.AddOrientOp()
-        for index, time in enumerate(times):
+        for index, time in enumerate(time_codes):
             w, x, y, z = (float(v) for v in quaternions[index])
             translate.Set(Gf.Vec3d(*(float(v) for v in positions[index])), time)
             orient.Set(Gf.Quatf(w, Gf.Vec3f(x, y, z)), time)
@@ -556,7 +567,19 @@ def write_alembic(scene: BakedScene, path: str | Path) -> None:
             sample = XformSample()
             sample.setTranslation(tuple(float(v) for v in positions[index]))
             w, x, y, z = (float(v) for v in quaternions[index])
-            sample.setRotation((w, x, y, z))
+            # The Alembic API takes an axis plus an angle in degrees, not a
+            # quaternion.  Canonicalise the sign first so the angle stays in
+            # [0, 180] degrees and takes the shortest arc.
+            if w < 0.0:
+                w, x, y, z = -w, -x, -y, -z
+            sin_half = math.sqrt(x * x + y * y + z * z)
+            if sin_half < _EPS:
+                axis = (1.0, 0.0, 0.0)
+                degrees = 0.0
+            else:
+                axis = (x / sin_half, y / sin_half, z / sin_half)
+                degrees = math.degrees(2.0 * math.atan2(sin_half, w))
+            sample.setRotation(axis, degrees)
             schema.set(sample)
 
     sample_xform("Rocket", scene.rocket[:, :3], scene.rocket[:, 3:])
