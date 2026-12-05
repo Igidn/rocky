@@ -12,6 +12,7 @@ from ..plant.state import TruthState, zeros_state
 from ..plant.vehicle import VehicleModel
 from ..quat import from_euler, normalize
 from .phase import Mode
+from .types import InitialCondition
 
 __all__ = ["DispersionSampler", "ENV_SEED_STRIDE", "EpisodeInit", "sample_dispersions"]
 
@@ -185,6 +186,116 @@ def _normal(seeds: Tensor, salt: int, dtype: torch.dtype) -> Tensor:
     return z.to(dtype)
 
 
+def _require_finite(name: str, value: float) -> float:
+    """Coerce ``value`` to ``float`` and reject NaN / infinity."""
+    x = float(value)
+    if not math.isfinite(x):
+        raise ValueError(f"{name} must be finite, got {value}")
+    return x
+
+
+def _validate_initial_condition(init: InitialCondition) -> None:
+    """Reject initial conditions that are physically or numerically invalid."""
+    if init.altitude_m is not None and _require_finite("altitude_m", init.altitude_m) < 0.0:
+        raise ValueError(f"altitude_m must be >= 0, got {init.altitude_m}")
+    if init.speed_m_s is not None and _require_finite("speed_m_s", init.speed_m_s) < 0.0:
+        raise ValueError(f"speed_m_s must be >= 0, got {init.speed_m_s}")
+    if init.flight_path_deg is not None:
+        gamma = _require_finite("flight_path_deg", init.flight_path_deg)
+        if not -90.0 <= gamma <= 90.0:
+            raise ValueError(
+                f"flight_path_deg must lie in [-90, 90], got {init.flight_path_deg}"
+            )
+    if init.mode is not None:
+        try:
+            mode_value = float(init.mode)
+        except (TypeError, ValueError) as exc:
+            raise TypeError(f"invalid mode {init.mode!r}") from exc
+        if not mode_value.is_integer():
+            raise ValueError(f"mode must be an integer, got {init.mode}")
+        mode = int(mode_value)
+        if not 0 <= mode < len(Mode):
+            raise ValueError(f"mode must be in [0, {len(Mode) - 1}], got {mode}")
+    if init.propellant_fraction is not None:
+        fraction = _require_finite("propellant_fraction", init.propellant_fraction)
+        if not 0.0 <= fraction <= 1.0:
+            raise ValueError(
+                f"propellant_fraction must lie in [0, 1], got {init.propellant_fraction}"
+            )
+    if init.engines is not None:
+        engines = _require_finite("engines", init.engines)
+        if engines < 1.0 or not engines.is_integer():
+            raise ValueError(f"engines must be a positive integer, got {init.engines}")
+
+
+def _apply_initial_condition(
+    truth: TruthState,
+    params: dict[str, Tensor],
+    init: InitialCondition,
+    vehicle: VehicleModel,
+    n: int,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> tuple[TruthState, dict[str, Tensor]]:
+    """Override the sampled pad start with a curriculum initial condition.
+
+    Position and velocity are set from altitude plus speed and flight path in
+    the NED frame (negative flight path descends).  A mode restarts the phase
+    timer, a propellant fraction reloads the tank and recomputes mass from the
+    vehicle mass model, and the position / velocity entries of ``params`` are
+    kept in sync with the resulting truth.
+    """
+    _validate_initial_condition(init)
+    updates: dict[str, Tensor] = {}
+
+    if init.altitude_m is not None:
+        position = truth.p.clone()
+        position[:, 2] = -float(init.altitude_m)
+        updates["p"] = position
+
+    if init.speed_m_s is not None or init.flight_path_deg is not None:
+        if init.speed_m_s is None:
+            speed = truth.v.norm(dim=-1)
+        else:
+            speed = torch.full(
+                (n,), float(init.speed_m_s), device=device, dtype=dtype
+            )
+        gamma = (
+            math.radians(float(init.flight_path_deg))
+            if init.flight_path_deg is not None
+            else -0.5 * math.pi
+        )
+        horizontal = speed * math.cos(gamma)
+        vertical = -speed * math.sin(gamma)
+        updates["v"] = torch.stack(
+            (horizontal, torch.zeros_like(horizontal), vertical), dim=-1
+        )
+
+    if init.mode is not None:
+        updates["mode"] = torch.full(
+            (n,), int(init.mode), dtype=torch.int64, device=device
+        )
+        updates["t_phase"] = torch.zeros(n, device=device, dtype=dtype)
+
+    if init.propellant_fraction is not None:
+        nominal = float(vehicle.params.propellant_mass_kg)
+        tank = torch.full(
+            (n,), nominal * float(init.propellant_fraction), device=device, dtype=dtype
+        )
+        mass_scale = params["mass_scale"]
+        # Mirror the nominal path: the propellant load is scaled by the mass
+        # draw (capped at the tank) while total mass scales from the same draw,
+        # so the implied dry mass stays consistent across dispersions.
+        updates["m_prop"] = (tank * mass_scale).clamp(0.0, nominal)
+        updates["m"] = vehicle.mass(tank) * mass_scale
+
+    applied = replace(truth, **updates)
+    synced = dict(params)
+    synced["initial_position_m"] = applied.p
+    synced["initial_velocity_m_s"] = applied.v
+    return applied, synced
+
+
 @dataclass
 class EpisodeInit:
     """Initial condition for one batched episode.
@@ -233,6 +344,7 @@ def sample_dispersions(
     cfg: Any = None,
     *,
     vehicle: VehicleModel | None = None,
+    init: InitialCondition | None = None,
 ) -> EpisodeInit:
     """Sample ``n`` dispersed initial conditions and vehicle parameters.
 
@@ -255,6 +367,10 @@ def sample_dispersions(
         Optional pre-built :class:`VehicleModel`; it then owns geometry, mass,
         device and dtype.  Otherwise one is built from the resolved vehicle
         config.
+    init:
+        Optional :class:`~solitire.env.types.InitialCondition` that overrides
+        the pad start (altitude, speed, flight path, mode, propellant and
+        engine count).  ``None`` reproduces the nominal pad start exactly.
 
     Notes
     -----
@@ -370,6 +486,10 @@ def sample_dispersions(
         "initial_position_m": position,
         "initial_velocity_m_s": velocity,
     }
+    if init is not None:
+        truth, params = _apply_initial_condition(
+            truth, params, init, vehicle, n, device, dtype
+        )
     return EpisodeInit(truth=truth, params=params, seeds=seeds)
 
 
@@ -392,12 +512,23 @@ class DispersionSampler:
         self.vehicle = vehicle
         self.last: EpisodeInit | None = None
 
-    def reset(self, n: int, key: object = None, cfg: Any = None) -> EpisodeInit:
+    def reset(
+        self,
+        n: int,
+        key: object = None,
+        cfg: Any = None,
+        *,
+        init: InitialCondition | None = None,
+    ) -> EpisodeInit:
         """Sample a fresh batch of ``n`` initial conditions.
 
-        Returns the :class:`EpisodeInit` and caches it on :attr:`last`.
+        ``init`` optionally overrides the pad start with a curriculum
+        condition (see :func:`sample_dispersions`).  Returns the
+        :class:`EpisodeInit` and caches it on :attr:`last`.
         """
         resolved = self.cfg if cfg is None else cfg
-        init = sample_dispersions(n, key, resolved, vehicle=self.vehicle)
-        self.last = init
-        return init
+        episode = sample_dispersions(
+            n, key, resolved, vehicle=self.vehicle, init=init
+        )
+        self.last = episode
+        return episode

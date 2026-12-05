@@ -7,10 +7,12 @@ import torch
 from torch import Tensor
 
 from ..plant.state import TruthState
+from .phase import Mode
 
 __all__ = [
     "EnvInfo",
     "EpisodeParams",
+    "InitialCondition",
     "Obs",
     "ReferenceProvider",
     "StepResult",
@@ -190,6 +192,39 @@ class EnvInfo:
             ekf=_to_any(self.ekf, device),
             mode=None if self.mode is None else self.mode.to(device),
         )
+
+
+@dataclass
+class InitialCondition:
+    """Optional curriculum override for the start of an episode.
+
+    Every field is ``None`` by default, which leaves the sampled pad-start
+    condition untouched.  Providing a field replaces that part of the reset
+    state:
+
+    - ``altitude_m``: geometric altitude above the pad, metres.  The NED
+      vertical position becomes ``-altitude_m``.
+    - ``speed_m_s``: inertial speed, m/s.
+    - ``flight_path_deg``: flight-path angle in the NED frame, degrees.
+      ``0`` is horizontal, positive climbs and negative descends, so ``-90``
+      is straight down.
+    - ``mode``: flight phase to start in.  The phase timer restarts at zero.
+    - ``propellant_fraction``: remaining propellant as a fraction of the
+      nominal tank, in ``[0, 1]``.
+    - ``engines``: requested engine count.  The plant's propulsion model is a
+      single aggregate engine with no per-engine state, so this is validated
+      for interface completeness but does not change the dynamics.
+
+    The condition is applied on top of the sampled dispersions, so wind,
+    mass/thrust/Isp/aero multipliers and sensor seeds still vary per episode.
+    """
+
+    altitude_m: float | None = None
+    speed_m_s: float | None = None
+    flight_path_deg: float | None = None
+    mode: Mode | None = None
+    propellant_fraction: float | None = None
+    engines: int | None = None
 
 
 @dataclass

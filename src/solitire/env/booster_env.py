@@ -27,7 +27,7 @@ from .obs import ObservationBuilder
 from .phase import PhaseEvents, PhaseMachine
 from .reward import RewardBreakdown, RewardModel
 from .termination import TerminationChecker, TerminationFlags
-from .types import Obs, StepResult
+from .types import InitialCondition, Obs, StepResult
 
 __all__ = ["BoosterEnv", "make_env", "ACTION_DIM"]
 
@@ -155,12 +155,21 @@ class BoosterEnv:
     # -- lifecycle ---------------------------------------------------------
 
     @torch.no_grad()
-    def reset(self, key: Any = None) -> Obs:
+    def reset(
+        self,
+        key: Any = None,
+        init: InitialCondition | None = None,
+    ) -> Obs:
         """Start a fresh batch of episodes and return the initial observation.
 
         ``key`` is a seed (``int`` / tensor / generator); ``None`` uses
         ``cfg.env.seed``.  Every stochastic component is keyed from it, so an
         identical key reproduces an identical episode batch.
+
+        ``init`` optionally starts the batch from a curriculum condition
+        (altitude, speed, flight path, mode, propellant fraction, engine
+        count) instead of the pad.  ``None`` keeps the nominal pad start
+        bit-for-bit.
         """
         cfg = self.cfg
         n = int(cfg.env.n_envs)
@@ -168,12 +177,12 @@ class BoosterEnv:
         self._key = int(cfg.env.seed) if key is None else key
         self._sample_key = self._key
 
-        init: EpisodeInit = self.sampler.reset(n, self._key, cfg)
-        truth = init.truth
+        episode: EpisodeInit = self.sampler.reset(n, self._key, cfg, init=init)
+        truth = episode.truth
         self._truth = truth
         self._prev_state = truth
-        self._params = init.params
-        self._seeds = init.seeds
+        self._params = episode.params
+        self._seeds = episode.seeds
 
         self.imu.reset(n, device=self.device, dtype=self.dtype)
         self.gps.reset(n, device=self.device, dtype=self.dtype)
