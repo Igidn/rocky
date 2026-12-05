@@ -407,7 +407,7 @@ class RewardConfig:
 
 @dataclass
 class PolicyConfig:
-    """Sequence-policy trunk and heads (SPEC §7.3).
+    """Sequence-policy trunk and heads.
 
     ``trunk`` selects the memory mechanism (``mlp``, ``gru``, ``mamba`` or
     ``transformer``); ``context_window`` is the truncated-BPTT horizon and
@@ -427,7 +427,7 @@ class PolicyConfig:
 
 @dataclass
 class PPOConfig:
-    """PPO fine-tuning hyper-parameters (SPEC §8.2)."""
+    """PPO fine-tuning hyper-parameters."""
 
     learning_rate: float = 3.0e-4
     learning_rate_end: float = 1.0e-4
@@ -446,7 +446,7 @@ class PPOConfig:
 
 @dataclass
 class BCConfig:
-    """Behaviour-cloning warm start on the expert library (SPEC §8.2)."""
+    """Behaviour-cloning warm start on the expert library."""
 
     learning_rate: float = 3.0e-4
     epochs: int = 10
@@ -457,7 +457,7 @@ class BCConfig:
 
 @dataclass
 class DistillConfig:
-    """Privileged-teacher to student distillation (SPEC §8.2)."""
+    """Privileged-teacher to student distillation."""
 
     learning_rate: float = 1.0e-4
     epochs: int = 10
@@ -468,7 +468,7 @@ class DistillConfig:
 
 @dataclass
 class CurriculumConfig:
-    """Curriculum stages and advancement rule (SPEC §8.3)."""
+    """Curriculum stages and advancement rule."""
 
     stages: list[str] = field(default_factory=lambda: ["C0", "C1", "C2", "C3", "C4", "C5"])
     success_threshold: float = 0.9
@@ -478,7 +478,7 @@ class CurriculumConfig:
 
 @dataclass
 class EvalConfig:
-    """Monte-Carlo evaluation settings and success gates (SPEC §2, §9)."""
+    """Monte-Carlo evaluation settings and success gates."""
 
     episodes: int = 1000
     seeds: int = 3
@@ -491,7 +491,7 @@ class EvalConfig:
 
 @dataclass
 class RenderConfig:
-    """Log-to-video rendering settings (SPEC §10.2)."""
+    """Log-to-video rendering settings."""
 
     fps: int = 60
     resolution: list[int] = field(default_factory=lambda: [1920, 1080])
