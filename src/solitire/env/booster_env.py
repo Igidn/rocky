@@ -151,6 +151,7 @@ class BoosterEnv:
         self._prev_action: Tensor | None = None
         self._params: dict[str, Tensor] = {}
         self._aid_acc: dict[str, Tensor] = {}
+        self._actuator_faults_active = False
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -183,11 +184,14 @@ class BoosterEnv:
         self._prev_state = truth
         self._params = episode.params
         self._seeds = episode.seeds
+        self._actuator_faults_active = self._any_actuator_fault(self._params)
 
-        self.imu.reset(n, device=self.device, dtype=self.dtype)
-        self.gps.reset(n, device=self.device, dtype=self.dtype)
-        self.baro.reset(n, device=self.device, dtype=self.dtype)
-        self.altimeter.reset(n, device=self.device, dtype=self.dtype)
+        self.imu.reset(n, device=self.device, dtype=self.dtype, faults=self._params)
+        self.gps.reset(n, device=self.device, dtype=self.dtype, faults=self._params)
+        self.baro.reset(n, device=self.device, dtype=self.dtype, faults=self._params)
+        self.altimeter.reset(
+            n, device=self.device, dtype=self.dtype, faults=self._params
+        )
         self.eskf.reset(state=truth, device=self.device, dtype=self.dtype)
         self.shield.reset()
         self.reward.reset()
@@ -240,6 +244,7 @@ class BoosterEnv:
             name: self._scatter(self._params[name], value, pos)
             for name, value in init.params.items()
         }
+        self._actuator_faults_active = self._any_actuator_fault(self._params)
         if self._prev_state is not None:
             self._prev_state = self._scatter_state(self._prev_state, truth, pos)
         # Clone before writing: the last action may be a view of the caller's
@@ -248,11 +253,12 @@ class BoosterEnv:
         prev_action[pos] = 0.0
         self._prev_action = prev_action
 
+        faults = {name: value[pos] for name, value in self._params.items()}
         self.eskf.reset_indices(pos, state=truth)
-        self.imu.reset_indices(pos, state=truth)
-        self.gps.reset_indices(pos)
-        self.baro.reset_indices(pos)
-        self.altimeter.reset_indices(pos)
+        self.imu.reset_indices(pos, state=truth, faults=faults)
+        self.gps.reset_indices(pos, faults=faults)
+        self.baro.reset_indices(pos, faults=faults)
+        self.altimeter.reset_indices(pos, faults=faults)
         self.shield.reset_indices(pos, self._n)
         for acc in self._aid_acc.values():
             acc[pos] = 0.0
@@ -294,6 +300,7 @@ class BoosterEnv:
         actuator: ActuatorCommand = self.inner_loop(
             shielded.a_cmd, shielded.roll_cmd, truth, self.cfg
         )
+        actuator = self._apply_actuator_faults(actuator)
 
         # Advance the physical actuators (throttle spool, gimbal slew + lag)
         # and write the *actual* positions back onto the truth state before
@@ -361,6 +368,38 @@ class BoosterEnv:
         )
 
     # -- internals ---------------------------------------------------------
+
+    @staticmethod
+    def _any_actuator_fault(params: dict[str, Tensor]) -> bool:
+        """Whether any actuator fault parameter departs from neutral."""
+        neutral = {
+            "actuator_throttle_bias": 0.0,
+            "actuator_throttle_scale": 1.0,
+            "actuator_gimbal_bias_rad": 0.0,
+            "actuator_gimbal_scale": 1.0,
+            "actuator_fin_scale": 1.0,
+        }
+        for name, value in neutral.items():
+            tensor = params.get(name)
+            if tensor is not None and bool(tensor.ne(value).any()):
+                return True
+        return False
+
+    def _apply_actuator_faults(self, actuator: ActuatorCommand) -> ActuatorCommand:
+        """Apply per-environment throttle/gimbal/fin faults to a command."""
+        if not self._actuator_faults_active:
+            return actuator
+        p = self._params
+        throttle = (
+            actuator.throttle * p["actuator_throttle_scale"]
+            + p["actuator_throttle_bias"]
+        ).clamp(0.0, 1.0)
+        gimbal = (
+            actuator.gimbal * p["actuator_gimbal_scale"]
+            + p["actuator_gimbal_bias_rad"]
+        )
+        fin = actuator.fin * p["actuator_fin_scale"]
+        return ActuatorCommand(throttle=throttle, gimbal=gimbal, fin=fin)
 
     def _positions(self, idx: Any) -> Tensor:
         """Normalise any batch-index form to a validated ``int64`` position tensor.

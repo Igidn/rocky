@@ -8,10 +8,15 @@ import torch
 from torch import Tensor
 
 from ..plant.state import TruthState
+from .faults import fault_scalar, has_fault, infer_fault_batch
 
 __all__ = ["GPSConfig", "GPSModel", "GPSReading"]
 
 _TWO_PI = 2.0 * math.pi
+
+#: Ring-buffer depth for delayed fixes (samples).  At the 10 Hz GPS rate this
+#: covers roughly 25 s of latency; longer delays clamp to the oldest stored fix.
+_HISTORY = 256
 
 
 @dataclass
@@ -96,6 +101,16 @@ class GPSModel:
     def __init__(self, cfg: GPSConfig | None = None) -> None:
         self._apply_config(cfg if cfg is not None else GPSConfig())
         self._call: Tensor | None = None
+        # Per-environment faults; ``None`` means the scalar config is used.
+        self._latency_fault: Tensor | None = None
+        self._dropout_fault: Tensor | None = None
+        # Delayed-fix history, allocated lazily when latency is configured.
+        self._hist_t: Tensor | None = None
+        self._hist_p: Tensor | None = None
+        self._hist_v: Tensor | None = None
+        self._hist_valid: Tensor | None = None
+        self._hist_head: Tensor | None = None
+        self._hist_len: Tensor | None = None
 
     def _apply_config(self, cfg: GPSConfig) -> None:
         """Cache the config scalars used on the hot path."""
@@ -108,6 +123,38 @@ class GPSModel:
         """Construct from a :class:`GPSConfig`."""
         return cls(cfg)
 
+    def _fault_values(
+        self, faults: Any, n: int, device: torch.device, dtype: torch.dtype
+    ) -> tuple[Tensor, Tensor]:
+        """Extract per-environment latency and dropout probability."""
+        return (
+            fault_scalar(faults, "gps_latency_s", n, device, dtype, 0.0),
+            fault_scalar(faults, "gps_dropout_prob", n, device, dtype, 0.0),
+        )
+
+    def _set_faults(self, values: tuple[Tensor, Tensor]) -> None:
+        """Store the fault tensors, dropping each one when it is neutral."""
+        latency, dropout = values
+        self._latency_fault = latency if has_fault(latency) else None
+        self._dropout_fault = dropout if has_fault(dropout) else None
+
+    def _reset_history(self, n: int, device: torch.device, dtype: torch.dtype) -> None:
+        """Allocate (or clear) the delayed-fix ring buffer."""
+        if self._latency_fault is None:
+            self._hist_t = None
+            self._hist_p = None
+            self._hist_v = None
+            self._hist_valid = None
+            self._hist_head = None
+            self._hist_len = None
+            return
+        self._hist_t = torch.zeros((n, _HISTORY), device=device, dtype=dtype)
+        self._hist_p = torch.zeros((n, _HISTORY, 3), device=device, dtype=dtype)
+        self._hist_v = torch.zeros((n, _HISTORY, 3), device=device, dtype=dtype)
+        self._hist_valid = torch.ones((n, _HISTORY), device=device, dtype=torch.bool)
+        self._hist_head = torch.zeros(n, device=device, dtype=torch.int64)
+        self._hist_len = torch.zeros(n, device=device, dtype=torch.int64)
+
     def reset(
         self,
         n: int | None = None,
@@ -115,27 +162,76 @@ class GPSModel:
         cfg: GPSConfig | None = None,
         device: str | torch.device | None = None,
         dtype: torch.dtype | None = None,
+        faults: Any = None,
     ) -> GPSModel:
         """Clear the noise counter for a new episode.
 
         ``cfg`` optionally swaps in a fresh :class:`GPSConfig` (e.g. per-episode
         bias drawn by the dispersion sampler, T18); the cached scalars are
-        re-extracted.  ``n`` / ``device`` / ``dtype`` are accepted for API
-        symmetry with the other batched models.
+        re-extracted.  ``faults`` optionally supplies per-environment latency
+        and dropout faults (``gps_latency_s`` / ``gps_dropout_prob``); when
+        absent or neutral the scalar config is used unchanged.
         """
         if cfg is not None:
             self._apply_config(cfg)
+        dev = torch.device(device or "cpu")
+        dt = dtype if dtype is not None else torch.get_default_dtype()
+        batch = n if n is not None else infer_fault_batch(faults)
+        if faults is not None and batch is not None:
+            self._set_faults(self._fault_values(faults, int(batch), dev, dt))
+        else:
+            self._set_faults(
+                (
+                    torch.zeros(0, device=dev, dtype=dt),
+                    torch.zeros(0, device=dev, dtype=dt),
+                )
+            )
         self._call = (
             None
             if n is None
             else torch.zeros(int(n), dtype=torch.int64, device=device or "cpu")
         )
+        history_n = int(n) if n is not None else int(batch or 0)
+        self._reset_history(history_n, dev, dt)
         return self
 
-    def reset_indices(self, idx: Any) -> GPSModel:
-        """Zero the noise counter for only the selected environments."""
-        if self._call is not None:
-            self._call[idx] = 0
+    def reset_indices(self, idx: Any, faults: Any = None) -> GPSModel:
+        """Zero the noise counter and history for only the selected environments."""
+        if self._call is None:
+            return self
+        full_n = self._call.shape[0]
+        pos = torch.arange(full_n, device=self._call.device)[idx]
+        pos = pos.reshape(-1).to(torch.int64)
+        self._call[pos] = 0
+        if self._hist_head is not None:
+            self._hist_head[pos] = 0
+            self._hist_len[pos] = 0
+        if faults is not None and pos.numel() > 0:
+            dev = self._call.device
+            dt = (
+                self._hist_p.dtype
+                if self._hist_p is not None
+                else torch.get_default_dtype()
+            )
+            fresh = self._fault_values(faults, pos.numel(), dev, dt)
+            latency_base = (
+                self._latency_fault
+                if self._latency_fault is not None
+                else torch.zeros((full_n,), device=dev, dtype=dt)
+            )
+            dropout_base = (
+                self._dropout_fault
+                if self._dropout_fault is not None
+                else torch.zeros((full_n,), device=dev, dtype=dt)
+            )
+            latency = latency_base.clone()
+            dropout = dropout_base.clone()
+            latency[pos] = fresh[0]
+            dropout[pos] = fresh[1]
+            had_latency = self._latency_fault is not None
+            self._set_faults((latency, dropout))
+            if had_latency != (self._latency_fault is not None):
+                self._reset_history(full_n, dev, dt)
         return self
 
     def _seeds(self, key: object, n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
@@ -164,6 +260,72 @@ class GPSModel:
             u2 = _hash_unit(seeds, salt + 2 * c + 1)
             out[:, c] = torch.sqrt(-2.0 * torch.log(u1)) * torch.cos(_TWO_PI * u2)
         return std * out
+
+    def _delay(
+        self,
+        t: Tensor,
+        position: Tensor,
+        velocity: Tensor,
+        valid: Tensor,
+        advance: Tensor,
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Return the fix from ``latency`` seconds ago, per environment."""
+        if self._latency_fault is None or self._hist_t is None:
+            return position, velocity, valid
+        if (
+            self._hist_t.shape[0] != t.shape[0]
+            or self._hist_t.dtype != t.dtype
+            or self._hist_t.device != t.device
+        ):
+            self._reset_history(t.shape[0], t.device, t.dtype)
+        n = t.shape[0]
+        rows = torch.arange(n, device=t.device)
+        due = advance > 0
+
+        # Store this fix only for rows that actually sampled.
+        slot = self._hist_head
+        write_rows = rows[due]
+        write_slots = slot[due]
+        self._hist_t[write_rows, write_slots] = t[due]
+        self._hist_p[write_rows, write_slots] = position[due]
+        self._hist_v[write_rows, write_slots] = velocity[due]
+        self._hist_valid[write_rows, write_slots] = valid[due]
+        self._hist_head = torch.where(due, (slot + 1) % _HISTORY, slot)
+        self._hist_len = torch.where(
+            due, (self._hist_len + 1).clamp_max(_HISTORY), self._hist_len
+        )
+
+        target = t - self._latency_fault
+        out_p = position.clone()
+        out_v = velocity.clone()
+        out_valid = valid.clone()
+        found = torch.zeros(n, dtype=torch.bool, device=t.device)
+        for age in range(_HISTORY):
+            slot = (self._hist_head - 1 - age) % _HISTORY
+            available = age < self._hist_len
+            stamp = self._hist_t[rows, slot]
+            take = available & ~found & (stamp <= target)
+            if bool(take.any()):
+                chosen = rows[take]
+                chosen_slot = slot[take]
+                out_p[chosen] = self._hist_p[chosen, chosen_slot]
+                out_v[chosen] = self._hist_v[chosen, chosen_slot]
+                out_valid[chosen] = self._hist_valid[chosen, chosen_slot]
+                found |= take
+            if bool(found.all()):
+                break
+        # Before the buffer is old enough, clamp to the oldest stored fix.
+        missing = ~found
+        if bool(missing.any()):
+            oldest_slot = (self._hist_head - self._hist_len) % _HISTORY
+            take = missing & (self._hist_len > 0)
+            if bool(take.any()):
+                chosen = rows[take]
+                chosen_slot = oldest_slot[take]
+                out_p[chosen] = self._hist_p[chosen, chosen_slot]
+                out_v[chosen] = self._hist_v[chosen, chosen_slot]
+                out_valid[chosen] = self._hist_valid[chosen, chosen_slot]
+        return out_p, out_v, out_valid
 
     def sample(
         self, truth: TruthState, key: object = None, mask: Tensor | None = None
@@ -206,9 +368,14 @@ class GPSModel:
         position = p + pos_bias + pos_noise
         velocity = v + vel_bias + vel_noise
 
-        if self._dropout > 0.0:
+        if self._dropout_fault is not None:
+            valid = _hash_unit(seeds, salt + 7) >= self._dropout_fault
+        elif self._dropout > 0.0:
             valid = _hash_unit(seeds, salt + 7) >= self._dropout
         else:
             valid = torch.ones(n, dtype=torch.bool, device=device)
 
+        position, velocity, valid = self._delay(
+            truth.t, position, velocity, valid, advance
+        )
         return GPSReading(position=position, velocity=velocity, valid=valid)

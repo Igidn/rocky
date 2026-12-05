@@ -18,6 +18,7 @@ __all__ = [
     "DistillConfig",
     "EnvConfig",
     "EvalConfig",
+    "FaultConfig",
     "GridFinConfig",
     "GridFinPoint",
     "MassPoint",
@@ -308,6 +309,38 @@ class DispersionConfig:
 
 
 @dataclass
+class FaultConfig:
+    """Per-episode sensor and actuator fault ranges.
+
+    Every field is a half-width (or an upper bound for the non-negative
+    quantities).  A value of ``0.0`` disables that fault, so an all-default
+    :class:`FaultConfig` reproduces the fault-free vehicle exactly.  The
+    dispersion sampler draws one value per environment; biases, scale errors
+    and drift are symmetric about their nominal value, while latency,
+    dropout probabilities and noise levels are uniform in ``[0, bound]``.
+    """
+
+    # IMU: constant per-axis bias and multiplicative scale error.
+    imu_gyro_bias_rad_s: float = 0.0
+    imu_accel_bias_m_s2: float = 0.0
+    imu_gyro_scale: float = 0.0
+    imu_accel_scale: float = 0.0
+    # GPS: age of the reported fix and probability of an invalid fix.
+    gps_latency_s: float = 0.0
+    gps_dropout_prob: float = 0.0
+    # Barometer: slow linear altitude drift.
+    baro_drift_m_s: float = 0.0
+    # Radar altimeter: additional white-noise standard deviation.
+    altimeter_noise_std_m: float = 0.0
+    # Actuators: throttle offset/gain, gimbal offset/gain and fin gain.
+    actuator_throttle_bias: float = 0.0
+    actuator_throttle_scale: float = 0.0
+    actuator_gimbal_bias_rad: float = 0.0
+    actuator_gimbal_scale: float = 0.0
+    actuator_fin_scale: float = 0.0
+
+
+@dataclass
 class NormalizationStats:
     """Frozen observation normalization statistics (SPEC §7.1)."""
 
@@ -377,6 +410,7 @@ class EnvConfig:
     legal_windows: list[PhaseWindow] = field(default_factory=list)
     termination: TerminationConfig = field(default_factory=TerminationConfig)
     dispersions: DispersionConfig = field(default_factory=DispersionConfig)
+    faults: FaultConfig = field(default_factory=FaultConfig)
     obs: ObsConfig = field(default_factory=ObsConfig)
     contact: ContactConfig = field(default_factory=ContactConfig)
 
