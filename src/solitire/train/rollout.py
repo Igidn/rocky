@@ -23,7 +23,7 @@ that was actually executed.
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any
 
 import torch
@@ -49,10 +49,12 @@ class RolloutBatch:
     """A fixed-length window of transitions from ``N`` parallel environments.
 
     All per-step tensors have a leading time dimension ``T``.  ``hidden`` is the
-    recurrent carry at the first step of the window; ``masks`` is zero on the
-    transition that ends an episode so a recurrent consumer can reset the carry
-    before the next step, and ``dones`` marks those episode boundaries.
-    ``advantages`` / ``returns`` are filled by the PPO stage.
+    recurrent carry at the first step of the window.  ``dones`` is one on every
+    episode boundary (termination or truncation, matching the environment's
+    ``terminated | truncated``) and ``masks`` is its complement: a recurrent
+    consumer resets the carry of a row before the step after a zero mask, and
+    the value bootstrap is dropped at the same boundary.  ``advantages`` /
+    ``returns`` are filled by the PPO stage.
     """
 
     obs: Tensor  # (T, N, OBS_DIM)
@@ -96,7 +98,7 @@ class RolloutBatch:
                 "returns",
             )
         }
-        return RolloutBatch(hidden=self.hidden, **moved)
+        return RolloutBatch(hidden=_move_tree(self.hidden, device), **moved)
 
 
 @dataclass
@@ -401,23 +403,34 @@ class RolloutCollector:
     def _reset_carry(
         self, state: SequenceState | None, done: Tensor, n: int, device: torch.device
     ) -> SequenceState | None:
-        """Reset the recurrent carry of finished rows."""
+        """Reset the recurrent carry of finished rows.
+
+        The trunk state is opaque, so its batch axis is inferred from the shape
+        difference between a batch-``n`` and a batch-1 initial state rather than
+        assumed to be the leading axis (a GRU carry, for example, is
+        ``(layers, batch, hidden)``).
+        """
         if state is None or not bool(done.any()):
             return state
 
         fresh = None
+        single = None
         if hasattr(self.actor, "initial_state"):
             try:
                 fresh = self.actor.initial_state(n, device=device)
             except TypeError:
                 fresh = self.actor.initial_state(n)
+            try:
+                single = self.actor.initial_state(1, device=device)
+            except TypeError:
+                single = self.actor.initial_state(1)
 
         if fresh is not None:
-            trunk = _tree_where(done, fresh.trunk, state.trunk)
+            trunk = _tree_where(done, fresh.trunk, state.trunk, single.trunk)
         else:
             trunk = _tree_zero(done, state.trunk)
         step = torch.where(done, torch.zeros_like(state.step), state.step)
-        return SequenceState(trunk=trunk, step=step)
+        return _replace_state(state, trunk=trunk, step=step)
 
     def _account_episodes(self, result: Any, done: Tensor) -> None:
         """Accumulate returns and record per-mode statistics at boundaries."""
@@ -481,21 +494,55 @@ def _outcome(
     return "terminated" if terminated else "unknown"
 
 
-def _expand_mask(done: Tensor, like: Tensor) -> Tensor:
-    """Broadcast a ``(N,)`` mask over the trailing dimensions of ``like``."""
-    return done.reshape((done.shape[0],) + (1,) * (like.ndim - 1))
+def _batch_dim(done: Tensor, full: Tensor, single: Tensor | None) -> int | None:
+    """Axis of ``full`` that indexes the ``N`` environments.
+
+    ``single`` is the same state built for one environment.  The batch axis is
+    the dimension whose size differs between the two (``1`` vs ``N``), which
+    disambiguates layouts such as a GRU carry ``(layers, N, hidden)`` where
+    more than one dimension can equal ``N``.  Without that reference the only
+    safe choices are an unambiguous size match or the leading axis.
+    """
+    if single is not None and single.ndim == full.ndim and single.shape != full.shape:
+        differing = [d for d in range(full.ndim) if full.shape[d] != single.shape[d]]
+        if len(differing) == 1:
+            return differing[0]
+    matches = [d for d in range(full.ndim) if full.shape[d] == done.shape[0]]
+    if not matches:
+        return None
+    return matches[0]
 
 
-def _tree_where(done: Tensor, new: Any, old: Any) -> Any:
+def _mask_rows(done: Tensor, new: Tensor, old: Tensor, single: Tensor | None) -> Tensor:
+    """Select ``new`` on finished rows and keep ``old`` elsewhere."""
+    if bool(done.all()):
+        return new
+    dim = _batch_dim(done, old, single)
+    if dim is None:
+        return old
+    shape = [1] * old.ndim
+    shape[dim] = done.shape[0]
+    return torch.where(done.reshape(shape), new, old)
+
+
+def _tree_where(
+    done: Tensor, new: Any, old: Any, single: Any = None
+) -> Any:
     """Select ``new`` on finished rows and keep ``old`` elsewhere, recursively."""
     if isinstance(old, Tensor) and isinstance(new, Tensor):
-        if old.shape[0] != done.shape[0]:
-            return old
-        return torch.where(_expand_mask(done, old), new, old)
+        return _mask_rows(done, new, old, single if isinstance(single, Tensor) else None)
     if isinstance(old, dict) and isinstance(new, dict):
-        return {key: _tree_where(done, new.get(key), old[key]) for key in old}
+        ref = single if isinstance(single, dict) else {}
+        return {
+            key: _tree_where(done, new.get(key), old[key], ref.get(key))
+            for key in old
+        }
     if isinstance(old, (list, tuple)) and isinstance(new, (list, tuple)):
-        values = [_tree_where(done, n, o) for n, o in zip(new, old)]
+        ref = single if isinstance(single, (list, tuple)) else [None] * len(old)
+        values = [
+            _tree_where(done, n, o, r)
+            for n, o, r in zip(new, old, ref, strict=False)
+        ]
         return type(old)(values) if isinstance(old, tuple) else values
     return old
 
@@ -503,9 +550,7 @@ def _tree_where(done: Tensor, new: Any, old: Any) -> Any:
 def _tree_zero(done: Tensor, value: Any) -> Any:
     """Zero finished rows of a nested carry when no initial state is available."""
     if isinstance(value, Tensor):
-        if value.shape[0] != done.shape[0]:
-            return value
-        return torch.where(_expand_mask(done, value), torch.zeros_like(value), value)
+        return _mask_rows(done, torch.zeros_like(value), value, None)
     if isinstance(value, dict):
         return {key: _tree_zero(done, item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -530,10 +575,48 @@ def _clone_tree(value: Any) -> Any:
         return value
 
 
+def _replace_state(state: SequenceState, **changes: Any) -> SequenceState:
+    """Rebuild a state with ``changes`` while preserving its concrete type.
+
+    Policies may subclass :class:`SequenceState` with private cache fields
+    (for example held trigger logits); recreating a plain ``SequenceState``
+    would silently drop them.
+    """
+    if is_dataclass(state) and not isinstance(state, type):
+        return replace(state, **changes)
+    return SequenceState(**changes)
+
+
 def _clone_state(state: SequenceState | None) -> SequenceState | None:
     """Detached copy of a sequence state (``None`` stays ``None``)."""
     if state is None:
         return None
+    if is_dataclass(state) and not isinstance(state, type):
+        return replace(
+            state,
+            **{
+                f.name: _clone_tree(getattr(state, f.name))
+                for f in fields(state)
+            },
+        )
     return SequenceState(
         trunk=_clone_tree(state.trunk), step=state.step.detach().clone()
     )
+
+
+def _move_tree(value: Any, device: str | torch.device) -> Any:
+    """Move every tensor in a nested carry to ``device``."""
+    if isinstance(value, Tensor):
+        return value.to(device)
+    if isinstance(value, dict):
+        return {key: _move_tree(item, device) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_move_tree(item, device) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_move_tree(item, device) for item in value)
+    if is_dataclass(value) and not isinstance(value, type):
+        return replace(
+            value,
+            **{f.name: _move_tree(getattr(value, f.name), device) for f in fields(value)},
+        )
+    return value
