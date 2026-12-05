@@ -130,7 +130,10 @@ def _speed(frame: FrameRecord) -> float | None:
     speed = _as_float(env.get("speed"))
     if speed is not None:
         return speed
-    return _norm(_vec(frame.truth, "v")) or _norm(_vec(frame.est, "v"))
+    speed = _norm(_vec(frame.truth, "v"))
+    if speed is None:
+        speed = _norm(_vec(frame.est, "v"))
+    return speed
 
 
 def _vertical_speed(frame: FrameRecord) -> float | None:
