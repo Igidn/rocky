@@ -374,7 +374,7 @@ class ESKF:
         if n == 0:
             return
         mask_t = self._mask(mask, n)
-        prev_rejected = self._rejected if mask_t is not None else None
+        prev_rejected = self._rejected
         if isinstance(meas, GPSReading):
             self._update_gps(meas, mask_t)
         elif isinstance(meas, BaroReading):
