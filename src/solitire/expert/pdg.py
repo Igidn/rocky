@@ -120,8 +120,11 @@ class PDGPhase:
     def __post_init__(self) -> None:
         if not math.isfinite(self.duration_s) or self.duration_s <= 0.0:
             raise ValueError(f"duration_s must be > 0, got {self.duration_s!r}")
+        if isinstance(self.steps, bool) or int(self.steps) != self.steps:
+            raise ValueError(f"steps must be an integer, got {self.steps!r}")
         if self.steps < 1:
             raise ValueError(f"steps must be >= 1, got {self.steps!r}")
+        self.steps = int(self.steps)
         if self.mode < 0:
             raise ValueError(f"mode must be >= 0, got {self.mode!r}")
         for name in ("min_throttle", "max_throttle"):
@@ -560,6 +563,8 @@ def _initial_guess(
         G[k] = magnitude
 
         step_accel = thrust + gravity
+        if cfg.drag_coeff_per_m > 0.0:
+            step_accel = step_accel - cfg.drag_coeff_per_m * float(np.linalg.norm(v)) * v
         dt = grid.dt[k]
         p = p + dt * v + 0.5 * dt * dt * step_accel
         v = v + dt * step_accel
@@ -567,6 +572,29 @@ def _initial_guess(
         X[3:, k + 1] = v
 
     return X, U, G
+
+
+def _rollout(cfg: PDGConfig, grid: _Grid, x0: np.ndarray, U: np.ndarray) -> np.ndarray:
+    """Propagate ``U`` through the true (nonlinear) dynamics from ``x0``.
+
+    The convex subproblem is solved against a linearisation, so its state
+    trajectory can drift from the one the controls actually produce when drag
+    is enabled.  Re-propagating keeps every accepted iterate dynamically
+    consistent and lets the merit function judge the real terminal error.
+    """
+    X = np.zeros((6, grid.n_steps + 1), dtype=np.float64)
+    X[:, 0] = x0
+    gravity = np.array([0.0, 0.0, cfg.gravity_m_s2])
+    drag = cfg.drag_coeff_per_m
+    for k in range(grid.n_steps):
+        v = X[3:, k]
+        accel = U[:, k] + gravity
+        if drag > 0.0:
+            accel = accel - drag * float(np.linalg.norm(v)) * v
+        dt = grid.dt[k]
+        X[:3, k + 1] = X[:3, k] + dt * v + 0.5 * dt * dt * accel
+        X[3:, k + 1] = v + dt * accel
+    return X
 
 
 def _linearize(
@@ -668,6 +696,14 @@ def _solve_subproblem(
     p_target = ca.DM(np.asarray(cfg.p_target, dtype=np.float64))
     v_target = ca.DM(np.asarray(cfg.v_target, dtype=np.float64))
 
+    # The minimum-thrust bound is non-convex.  Linearising |U| >= g_min around
+    # the reference direction d gives d . U >= g_min, which is convex and still
+    # implies |U| >= g_min because d is a unit vector.  The constraint is
+    # refreshed with the reference direction on every SCvx iteration.
+    u_ref_norm = np.linalg.norm(U_ref, axis=0)
+    d_ref = U_ref / np.maximum(u_ref_norm, _EPS)
+    d_ref[:, u_ref_norm <= _EPS] = np.array([0.0, 0.0, -1.0])[:, None]
+
     opti.subject_to(X[:, 0] == ca.DM(X_ref[:, 0]))
 
     for k in range(n):
@@ -677,6 +713,8 @@ def _solve_subproblem(
         opti.subject_to(ca.sumsqr(U[:, k]) <= G[k] ** 2)
         opti.subject_to(opti.bounded(grid.g_min[k], G[k], grid.g_max[k]))
         opti.subject_to(-U[2, k] >= grid.cos_tilt[k] * G[k])
+        if grid.g_min[k] > 0.0:
+            opti.subject_to(ca.dot(ca.DM(d_ref[:, k]), U[:, k]) >= grid.g_min[k])
 
     # The cone is enforced on the approach, not at the touchdown node itself,
     # where the apex would make the constraint singular.
@@ -686,7 +724,7 @@ def _solve_subproblem(
             # The norm is regularised so its derivative stays finite near the
             # cone apex.
             distance = ca.sqrt(ca.sumsqr(offset) + 1e-9)
-            opti.subject_to(-X[2, k] >= grid.tan_glide[k] * distance)
+            opti.subject_to(p_target[2] - X[2, k] >= grid.tan_glide[k] * distance)
 
     dp = X[:3, n] - p_target
     dv = X[3:, n] - v_target
@@ -808,7 +846,6 @@ def solve_pdg(
     p0_vec = _triple("p0", cfg.p0 if p0 is None else p0)
     v0_vec = _triple("v0", cfg.v0 if v0 is None else v0)
 
-    ca = _require_casadi()
     grid = _build_grid(cfg, phase_list)
 
     X_ref, U_ref, G_ref = _initial_guess(cfg, grid, p0_vec, v0_vec)
@@ -818,16 +855,18 @@ def solve_pdg(
     status = "max_iterations"
     history: list[dict[str, Any]] = []
 
+    ca = _require_casadi()
     for iteration in range(cfg.max_iterations):
         A, B, c = _linearize(cfg, grid, X_ref)
         candidate = _solve_subproblem(
             ca, cfg, grid, A, B, c, X_ref, U_ref, G_ref, eta_scale
         )
+        candidate_X = _rollout(cfg, grid, X_ref[:, 0], candidate.U)
         delta = max(
-            float(np.max(np.abs(candidate.X - X_ref))),
+            float(np.max(np.abs(candidate_X - X_ref))),
             float(np.max(np.abs(candidate.U - U_ref))),
         )
-        candidate_merit = _merit(cfg, grid, candidate.X, candidate.U, candidate.G)
+        candidate_merit = _merit(cfg, grid, candidate_X, candidate.U, candidate.G)
         accepted = candidate.success and candidate_merit <= merit + 1e-9 * max(1.0, abs(merit))
         history.append(
             {
@@ -837,11 +876,14 @@ def solve_pdg(
                 "merit": candidate_merit,
                 "accepted": accepted,
                 "trust_scale": eta_scale,
+                "dynamics_defect": float(
+                    np.max(np.abs(candidate_X - candidate.X))
+                ),
             }
         )
         status = candidate.status
         if accepted:
-            X_ref, U_ref, G_ref = candidate.X, candidate.U, candidate.G
+            X_ref, U_ref, G_ref = candidate_X, candidate.U, candidate.G
             merit = candidate_merit
             if delta <= cfg.tolerance:
                 converged = True
@@ -852,7 +894,10 @@ def solve_pdg(
 
     gravity = np.array([0.0, 0.0, cfg.gravity_m_s2])
     thrust = U_ref.T
-    throttle = np.clip(G_ref / max(grid.a_engine, _EPS), 0.0, 1.0)
+    speed = np.linalg.norm(U_ref, axis=0)
+    # The throttle is the actual thrust magnitude, not the slack G: the two
+    # coincide at the optimum only when the minimum-thrust bound is inactive.
+    throttle = np.clip(speed / max(grid.a_engine, _EPS), 0.0, 1.0)
     # Controls live on the steps; repeat the last one so node-indexed fields
     # (acceleration, throttle) share the state time base.
     thrust_nodes = np.concatenate([thrust, thrust[-1:]], axis=0)
@@ -860,11 +905,11 @@ def solve_pdg(
     p_target = np.asarray(cfg.p_target, dtype=np.float64)
     v_target = np.asarray(cfg.v_target, dtype=np.float64)
 
-    speed = np.linalg.norm(U_ref, axis=0)
     tilt = np.degrees(
-        np.arccos(np.clip(-U_ref[2] / np.maximum(G_ref, _EPS), -1.0, 1.0))
+        np.arccos(np.clip(-U_ref[2] / np.maximum(speed, _EPS), -1.0, 1.0))
     )
     thrust_violation = float(np.max(np.maximum(speed - G_ref, 0.0)))
+    min_thrust_violation = float(np.max(np.maximum(grid.g_min - speed, 0.0)))
     tilt_violation = float(
         np.max(np.maximum(grid.cos_tilt * G_ref + U_ref[2], 0.0))
     )
@@ -874,8 +919,9 @@ def solve_pdg(
             horizontal = float(
                 np.linalg.norm(X_ref[:2, k] - p_target[:2])
             )
+            altitude = float(p_target[2] - X_ref[2, k])
             glide_violation = max(
-                glide_violation, grid.tan_glide[k] * horizontal + X_ref[2, k]
+                glide_violation, grid.tan_glide[k] * horizontal - altitude
             )
 
     meta: dict[str, Any] = {
@@ -889,6 +935,7 @@ def solve_pdg(
             np.linalg.norm(X_ref[3:, -1] - v_target)
         ),
         "max_thrust_violation_m_s2": thrust_violation,
+        "max_min_thrust_violation_m_s2": min_thrust_violation,
         "max_tilt_violation": tilt_violation,
         "max_glide_violation_m": glide_violation,
         "max_tilt_deg": float(np.max(tilt)) if tilt.size else 0.0,
