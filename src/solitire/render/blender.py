@@ -51,7 +51,8 @@ class BlenderSceneConfig:
     video path.  The aesthetic switches (motion blur, depth of field, color
     management, bloom, samples) have render-friendly defaults and can be built
     from a :class:`~solitire.config.schema.RenderConfig` with
-    :meth:`from_render_config`.
+    :meth:`from_render_config`.  Depth of field focuses on the rocket unless
+    ``focus_distance`` is set, in which case that distance is used.
     """
 
     resolution: tuple[int, int] = (1920, 1080)
@@ -62,7 +63,7 @@ class BlenderSceneConfig:
     motion_blur_shutter: float = 0.5
     depth_of_field: bool = True
     f_stop: float = 2.8
-    focus_distance: float = 25.0
+    focus_distance: float | None = None
     color_management: str = "AgX"
     samples: int = 64
     bloom: bool = True
@@ -86,6 +87,10 @@ class BlenderSceneConfig:
             raise ValueError(f"samples must be positive, got {self.samples}")
         if self.f_stop <= 0:
             raise ValueError(f"f_stop must be positive, got {self.f_stop}")
+        if self.focus_distance is not None and self.focus_distance <= 0:
+            raise ValueError(
+                f"focus_distance must be positive when set, got {self.focus_distance}"
+            )
         if not self.camera:
             raise ValueError("camera name must not be empty")
         if self.rocket_length_m <= 0 or self.rocket_radius_m <= 0:
@@ -150,9 +155,6 @@ EARTH_RADIUS = ${earth_radius}
 ATMOSPHERE_HEIGHT = ${atmosphere_height}
 
 # NED (x north, y east, z down) -> Blender (x east, y north, z up).
-NED_TO_BLENDER = mathutils.Matrix(
-    ((0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0))
-)
 Q_NED_TO_BLENDER = mathutils.Quaternion(
     (0.0, math.sqrt(0.5), math.sqrt(0.5), 0.0)
 )
@@ -556,7 +558,10 @@ def build_cameras(scene, data, frame_numbers, root):
         camera_data.clip_end = 1.0e8
         if DEPTH_OF_FIELD and hasattr(camera_data, "dof"):
             camera_data.dof.use_dof = True
-            camera_data.dof.focus_object = root
+            if FOCUS_DISTANCE is not None:
+                camera_data.dof.focus_distance = FOCUS_DISTANCE
+            else:
+                camera_data.dof.focus_object = root
             camera_data.dof.aperture_fstop = F_STOP
         camera = bpy.data.objects.new(name, camera_data)
         bpy.context.collection.objects.link(camera)
@@ -683,7 +688,9 @@ def build_scene_script(
         motion_blur_shutter=repr(float(cfg.motion_blur_shutter)),
         depth_of_field=repr(bool(cfg.depth_of_field)),
         f_stop=repr(float(cfg.f_stop)),
-        focus_distance=repr(float(cfg.focus_distance)),
+        focus_distance=(
+            "None" if cfg.focus_distance is None else repr(float(cfg.focus_distance))
+        ),
         color_management=repr(str(cfg.color_management)),
         samples=int(cfg.samples),
         bloom=repr(bool(cfg.bloom)),
