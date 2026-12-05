@@ -268,6 +268,7 @@ class Shield:
         self._validate()
 
         self._prev_direction: Tensor | None = None
+        self._fresh: Tensor | None = None
         self._cached_key: tuple[torch.device, torch.dtype] | None = None
         self._cached_vehicle: VehicleModel | None = None
 
@@ -311,6 +312,27 @@ class Shield:
     def reset(self) -> None:
         """Forget the previous command, e.g. at an episode boundary."""
         self._prev_direction = None
+        self._fresh = None
+
+    def reset_indices(self, idx: Any, n: int | None = None) -> None:
+        """Forget the rate-limit history for only the selected environments.
+
+        The next :meth:`project` treats those rows like a first call (no slew
+        limit) while every other row keeps its previous direction.  ``n``
+        defaults to the current batch size carried by the last projection.
+        """
+        prev = self._prev_direction
+        if prev is None:
+            return
+        size = prev.shape[0] if n is None else int(n)
+        fresh = (
+            self._fresh
+            if self._fresh is not None and self._fresh.shape == (size,)
+            else torch.zeros(size, dtype=torch.bool, device=prev.device)
+        )
+        fresh = fresh.clone()
+        fresh[torch.arange(size, device=prev.device)[idx]] = True
+        self._fresh = fresh
 
     def _resolve_vehicle(self, state: TruthState) -> VehicleModel | None:
         """Return the configured vehicle or build/cache one from ``cfg``."""
@@ -339,6 +361,11 @@ class Shield:
         n = direction.shape[0]
         none = torch.zeros(n, dtype=torch.bool, device=direction.device)
         prev = self._prev_direction
+        fresh = self._fresh
+        if fresh is not None and (
+            fresh.shape != (n,) or fresh.device != direction.device
+        ):
+            fresh = None
         if (
             prev is None
             or prev.shape != direction.shape
@@ -346,11 +373,14 @@ class Shield:
             or prev.dtype != direction.dtype
         ):
             self._prev_direction = direction.clone()
+            self._fresh = None
             return direction, none
 
         dot = (prev * direction).sum(dim=-1, keepdim=True).clamp(-1.0, 1.0)
         angle = torch.acos(dot)
         over = (angle.squeeze(-1) > max_step + _ANGLE_TOL) & active
+        if fresh is not None:
+            over = over & ~fresh
 
         perp = direction - dot * prev
         perp_norm = perp.norm(dim=-1, keepdim=True)
@@ -367,6 +397,10 @@ class Shield:
         # Inactive rows (vetoed or invalid mass) must not seed the rate state
         # with an unvalidated fallback direction; keep their previous entry.
         new = torch.where(active.unsqueeze(-1), new, prev)
+        # Freshly reset rows start a new history from the current command.
+        if fresh is not None:
+            new = torch.where(fresh.unsqueeze(-1), direction, new)
+            self._fresh = None
         self._prev_direction = new
         return new, over
 
