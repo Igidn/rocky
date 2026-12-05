@@ -285,6 +285,21 @@ def test_mixed_batch_gates_per_environment() -> None:
     assert ekf._rejected.tolist() == [False, True]
 
 
+def test_partial_update_preserves_unmasked_rejection_flag() -> None:
+    ekf = _filter(2)
+    ekf.reset(state=_state(2, p=[0.0, 0.0, -100.0]))
+    ekf._rejected[0] = True
+    gps = GPSReading(
+        position=ekf.p.clone(),
+        velocity=ekf.v.clone(),
+        valid=torch.ones(2, dtype=torch.bool),
+    )
+    ekf.update(gps, mask=torch.tensor([False, True]))
+    # Row 0 was not measured, so its last-update flag is untouched; row 1 was
+    # measured and accepted, so it clears.
+    assert ekf._rejected.tolist() == [True, False]
+
+
 def test_update_keeps_covariance_positive_semi_definite() -> None:
     ekf = _filter(2)
     ekf.reset(n=2)

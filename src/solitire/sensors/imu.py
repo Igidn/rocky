@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 import torch
 from torch import Tensor
@@ -57,18 +58,20 @@ class IMUReading:
         return IMUReading(gyro=self.gyro.to(device), accel=self.accel.to(device))
 
 
-def _hash_unit(seed: Tensor, salt: int) -> Tensor:
+def _hash_unit(seed: Tensor, salt: int | Tensor) -> Tensor:
     """Deterministic pseudo-random value in ``[0, 1)`` from a float seed.
 
     A GLSL-style sine hash (same construction as the wind field) so the noise is
     a reproducible function of ``(seed, salt)`` rather than a draw from the
-    global RNG.  ``salt`` decorrelates the two Box-Muller inputs per axis.
+    global RNG.  ``salt`` decorrelates the two Box-Muller inputs per axis; it may
+    be a per-environment tensor so each row can carry its own call counter.
 
     The argument is formed in ``float64`` and only the final ``[0, 1)`` value is
     cast back: in ``float32`` the large pre-``sin`` argument loses so much
     precision that distinct seeds collide (the default env dtype is float32).
     """
-    x = seed.to(torch.float64) * 12.9898 + salt * 78.233
+    salt_term = salt.to(torch.float64) * 78.233 if torch.is_tensor(salt) else salt * 78.233
+    x = seed.to(torch.float64) * 12.9898 + salt_term
     v = torch.sin(x) * 43758.5453
     return (v - torch.floor(v)).to(seed.dtype)
 
@@ -89,8 +92,8 @@ class IMUModel:
         # Previous sample used to finite-difference the inertial acceleration.
         self._prev_t: Tensor | None = None
         self._prev_v: Tensor | None = None
-        # Per-episode call counter; decorrelates successive noise draws.
-        self._call = 0
+        # Per-environment call counter; decorrelates successive noise draws.
+        self._call: Tensor | None = None
 
     def _apply_config(self, cfg: IMUConfig) -> None:
         """Cache the config scalars used on the hot path."""
@@ -126,7 +129,30 @@ class IMUModel:
             self._apply_config(cfg)
         self._prev_t = None
         self._prev_v = None
-        self._call = 0
+        self._call = (
+            None
+            if n is None
+            else torch.zeros(int(n), dtype=torch.int64, device=device or "cpu")
+        )
+        return self
+
+    def reset_indices(self, idx: Any, state: TruthState | None = None) -> IMUModel:
+        """Re-prime only the selected environments after a partial reset.
+
+        The rows are given a fresh call counter (one, matching the priming
+        sample a full :meth:`reset` performs) and their finite-difference
+        history is set to ``state`` so the next sample sees zero acceleration
+        instead of differencing against a stale pre-reset velocity.
+        """
+        if self._call is None:
+            return self
+        pos = torch.arange(self._call.shape[0], device=self._call.device)[idx]
+        pos = pos.reshape(-1).to(torch.int64)
+        self._call[pos] = 1
+        if state is not None and self._prev_v is not None and self._prev_t is not None:
+            dev, dt = self._prev_v.device, self._prev_v.dtype
+            self._prev_v[pos] = state.v.to(device=dev, dtype=dt)
+            self._prev_t[pos] = state.t.to(device=dev, dtype=dt)
         return self
 
     def _seeds(self, key: object, n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
@@ -144,7 +170,7 @@ class IMUModel:
             return flat.to(device=device, dtype=dtype)
         return torch.full((n,), float(key), device=device, dtype=dtype)  # type: ignore[arg-type]
 
-    def _noise(self, seeds: Tensor, std: float, salt: int) -> Tensor:
+    def _noise(self, seeds: Tensor, std: float, salt: int | Tensor) -> Tensor:
         """White Gaussian noise ``[N, 3]`` from per-env ``seeds`` (Box-Muller)."""
         n = seeds.shape[0]
         if std == 0.0 or n == 0:
@@ -156,12 +182,16 @@ class IMUModel:
             out[:, c] = torch.sqrt(-2.0 * torch.log(u1)) * torch.cos(_TWO_PI * u2)
         return std * out
 
-    def sample(self, truth: TruthState, key: object = None) -> IMUReading:
+    def sample(
+        self, truth: TruthState, key: object = None, mask: Tensor | None = None
+    ) -> IMUReading:
         """Return the IMU reading for ``truth`` (batched ``[N]``).
 
         ``key`` may be ``None``, a scalar, a length-``N`` (or length-1) tensor of
         per-environment seeds, or a :class:`torch.Generator`.  The same key
-        sequence reproduces the same readings.
+        sequence reproduces the same readings.  ``mask`` optionally restricts
+        the call-counter advance to a subset of rows, so sampling for one
+        environment does not perturb another's noise sequence.
         """
         v = truth.v
         t = truth.t
@@ -190,8 +220,15 @@ class IMUModel:
         f_body = rotate(conjugate(truth.q), a_ned - g_ned)
 
         seeds = self._seeds(key, n, device, dtype)
+        if self._call is None or self._call.shape[0] != n or self._call.device != device:
+            self._call = torch.zeros(n, dtype=torch.int64, device=device)
         salt = self._call * 1009
-        self._call += 1
+        advance = (
+            torch.ones(n, dtype=torch.int64, device=device)
+            if mask is None
+            else mask.to(device=device, dtype=torch.int64).reshape(n)
+        )
+        self._call = self._call + advance
 
         gyro_scale = _vec(self.cfg.gyro_scale, device, dtype)
         gyro_bias = _vec(self.cfg.gyro_bias_rad_s, device, dtype)

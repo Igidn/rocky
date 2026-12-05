@@ -13,7 +13,7 @@ from ..plant.vehicle import VehicleModel
 from ..quat import from_euler, normalize
 from .phase import Mode
 
-__all__ = ["DispersionSampler", "EpisodeInit", "sample_dispersions"]
+__all__ = ["DispersionSampler", "ENV_SEED_STRIDE", "EpisodeInit", "sample_dispersions"]
 
 #: Draw salts keep every sampled quantity independent while staying stateless:
 #: the same (seed, salt) pair always yields the same uniform.  Normal draws use
@@ -34,6 +34,10 @@ _GUST_FRACTION = 0.5
 #: the batch.  Without it every environment would draw the *same* dispersions,
 #: which would defeat domain randomization in a batched rollout.
 _ENV_STRIDE = 0x9E3779B1
+
+#: Public alias of :data:`_ENV_STRIDE` for callers that need to reproduce one
+#: environment's seed from a scalar key and its batch index.
+ENV_SEED_STRIDE = _ENV_STRIDE
 
 #: Upright attitude on the pad: body +X (nose) points along NED up (-Z).
 _UPRIGHT_PITCH = 0.5 * math.pi
@@ -189,11 +193,14 @@ class EpisodeInit:
     ``PRELAUNCH``).  ``params`` maps each sampled dispersion to an ``[N]``
     tensor (``[N, 3]`` for the initial position / velocity); index a row and
     feed it to :meth:`~solitire.env.types.EpisodeParams.from_dict` to recover a
-    single environment's typed view.
+    single environment's typed view.  ``seeds`` is the resolved per-environment
+    integer seed actually used for the draws, so a caller can reproduce one row
+    later without re-resolving (and re-consuming) the original key.
     """
 
     truth: TruthState
     params: dict[str, Tensor]
+    seeds: Tensor | None = None
 
     @property
     def n(self) -> int:
@@ -204,17 +211,19 @@ class EpisodeInit:
         return self.n
 
     def index(self, idx: Any) -> EpisodeInit:
-        """Select a sub-batch of environments across truth and params."""
+        """Select a sub-batch of environments across truth, params and seeds."""
         return EpisodeInit(
             truth=self.truth.index(idx),
             params={name: value[idx] for name, value in self.params.items()},
+            seeds=None if self.seeds is None else self.seeds[idx],
         )
 
     def to(self, device: str | torch.device) -> EpisodeInit:
-        """Return a copy with truth and params moved to ``device``."""
+        """Return a copy with truth, params and seeds moved to ``device``."""
         return EpisodeInit(
             truth=self.truth.to(device),
             params={name: value.to(device) for name, value in self.params.items()},
+            seeds=None if self.seeds is None else self.seeds.to(device),
         )
 
 
@@ -361,7 +370,7 @@ def sample_dispersions(
         "initial_position_m": position,
         "initial_velocity_m_s": velocity,
     }
-    return EpisodeInit(truth=truth, params=params)
+    return EpisodeInit(truth=truth, params=params, seeds=seeds)
 
 
 class DispersionSampler:

@@ -238,14 +238,63 @@ class ESKF:
                 torch.as_tensor(q, device=dev, dtype=dt).reshape(self._n, 4).clone()
             )
 
+        self.P = _diag(self._initial_diag(self._n, dev, dt))
+        return self
+
+    def _initial_diag(self, n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
+        """Configured initial covariance diagonal ``(n, 15)``."""
         c = self.cfg
-        diag = torch.empty((self._n, _N), device=dev, dtype=dt)
+        diag = torch.empty((n, _N), device=device, dtype=dtype)
         diag[:, _P] = c.initial_position_std_m**2
         diag[:, _V] = c.initial_velocity_std_m_s**2
         diag[:, _TH] = c.initial_attitude_std_rad**2
         diag[:, _BG] = c.initial_gyro_bias_std_rad_s**2
         diag[:, _BA] = c.initial_accel_bias_std_m_s2**2
-        self.P = _diag(diag)
+        return diag
+
+    @staticmethod
+    def _positions(idx: Any, n: int, device: torch.device) -> Tensor:
+        """Normalise any batch index form to a 1-D ``int64`` position tensor."""
+        pos = torch.arange(n, device=device)[idx]
+        return pos.reshape(-1).to(torch.int64)
+
+    def reset_indices(self, idx: Any, *, state: TruthState | None = None) -> ESKF:
+        """Reset only the selected environments, leaving every other row intact.
+
+        ``idx`` follows the usual batch-index forms (tensor / list / slice /
+        boolean mask).  When ``state`` is given its rows seed the nominal
+        position / velocity / attitude of the selected environments; otherwise
+        those rows are zeroed with an identity attitude.  Bias, covariance,
+        innovation and rejection bookkeeping are reset exactly as in
+        :meth:`reset`, but only for the selected rows.
+        """
+        n, dev, dt = self._n, self.device, self.dtype
+        pos = self._positions(idx, n, dev)
+        if pos.numel() == 0:
+            raise ValueError("reset_indices requires at least one environment")
+        k = pos.numel()
+
+        if state is not None:
+            if state.n != k:
+                raise ValueError(f"state batch {state.n} does not match {k} indices")
+            self.p[pos] = state.p.to(device=dev, dtype=dt)
+            self.v[pos] = state.v.to(device=dev, dtype=dt)
+            self.q[pos] = normalize(state.q.to(device=dev, dtype=dt))
+        else:
+            self.p[pos] = 0.0
+            self.v[pos] = 0.0
+            q = torch.zeros((k, 4), device=dev, dtype=dt)
+            q[:, 0] = 1.0
+            self.q[pos] = q
+
+        self.w[pos] = 0.0
+        self.b_g[pos] = 0.0
+        self.b_a[pos] = 0.0
+        self.P[pos] = _diag(self._initial_diag(k, dev, dt))
+        self._innovation[pos] = 0.0
+        self._nis[pos] = 0.0
+        self._rejected[pos] = False
+        self._reject_total[pos] = 0
         return self
 
     def predict(self, imu: IMUReading, cmd: Any = None, dt: float = 0.0) -> None:
@@ -311,32 +360,54 @@ class ESKF:
         self.P = Phi @ self.P @ Phi.transpose(-1, -2) + Q
         self._symmetrize()
 
-    def update(self, meas: Any) -> None:
+    def update(self, meas: Any, mask: Any = None) -> None:
         """Fuse one aiding reading (GPS / baro / altimeter).
 
         The reading type selects the measurement model.  Invalid fixes
         (``reading.valid`` false) and chi-square outliers are skipped; the
         accepted sub-batch gets a Joseph-form covariance update and the error
-        state is injected into the nominal state.
+        state is injected into the nominal state.  ``mask`` optionally restricts
+        the update to a subset of the batch (bool ``[N]`` or any index form);
+        every other environment is left untouched.
         """
         n = self._n
         if n == 0:
             return
+        mask_t = self._mask(mask, n)
+        prev_rejected = self._rejected if mask_t is not None else None
         if isinstance(meas, GPSReading):
-            self._update_gps(meas)
+            self._update_gps(meas, mask_t)
         elif isinstance(meas, BaroReading):
-            self._update_altitude(meas, self.cfg.baro_noise_std_m, source="baro")
+            self._update_altitude(meas, self.cfg.baro_noise_std_m, mask_t, source="baro")
         elif isinstance(meas, AltimeterReading):
-            self._update_altitude(meas, self.cfg.altimeter_noise_std_m, source="altimeter")
+            self._update_altitude(
+                meas, self.cfg.altimeter_noise_std_m, mask_t, source="altimeter"
+            )
         else:
             raise TypeError(f"unsupported measurement type {type(meas).__name__}")
+        if mask_t is not None:
+            # Rows outside the mask were not measured: keep their last-update
+            # rejection flag instead of clearing it to "accepted".
+            self._rejected = torch.where(mask_t, self._rejected, prev_rejected)
 
-    def _update_gps(self, meas: GPSReading) -> None:
+    def _mask(self, mask: Any, n: int) -> Tensor | None:
+        """Normalise an optional update mask to bool ``[N]`` (``None`` = all)."""
+        if mask is None:
+            return None
+        out = torch.zeros(n, dtype=torch.bool, device=self.device)
+        out[self._positions(mask, n, self.device)] = True
+        if not bool(out.any()):
+            return torch.zeros(n, dtype=torch.bool, device=self.device)
+        return out
+
+    def _update_gps(self, meas: GPSReading, mask: Tensor | None = None) -> None:
         """Joint position + velocity GPS update (6-dimensional)."""
         n, dev, dt_ = self._n, self.device, self.dtype
         pos = meas.position.to(device=dev, dtype=dt_).reshape(n, 3)
         vel = meas.velocity.to(device=dev, dtype=dt_).reshape(n, 3)
         valid = meas.valid.to(device=dev).reshape(n)
+        if mask is not None:
+            valid = valid & mask
 
         H = torch.zeros((6, _N), device=dev, dtype=dt_)
         H[0:3, _P] = torch.eye(3, device=dev, dtype=dt_)
@@ -353,9 +424,11 @@ class ESKF:
         innovation = torch.zeros((n, 6), device=dev, dtype=dt_)
         innovation[:, 0:3] = y[:, 0:3]
         innovation[:, 3:6] = y[:, 3:6]
-        self._apply_update(H, R, y, valid, innovation, dof=6)
+        self._apply_update(H, R, y, valid, innovation, dof=6, partial=mask is not None)
 
-    def _update_altitude(self, meas: Any, noise_std: float, *, source: str) -> None:
+    def _update_altitude(
+        self, meas: Any, noise_std: float, mask: Tensor | None = None, *, source: str
+    ) -> None:
         """Scalar geometric-altitude update (baro / radar altimeter).
 
         Both sensors report altitude (up, metres) directly, so the measurement
@@ -364,6 +437,8 @@ class ESKF:
         n, dev, dt_ = self._n, self.device, self.dtype
         z = meas.altitude.to(device=dev, dtype=dt_).reshape(n)
         valid = meas.valid.to(device=dev).reshape(n)
+        if mask is not None:
+            valid = valid & mask
 
         H = torch.zeros((1, _N), device=dev, dtype=dt_)
         H[0, 2] = -1.0  # d(altitude)/d(p_z) = -1
@@ -372,7 +447,7 @@ class ESKF:
 
         innovation = torch.zeros((n, 6), device=dev, dtype=dt_)
         innovation[:, 2] = y[:, 0]  # altitude lands in the z position slot
-        self._apply_update(H, R, y, valid, innovation, dof=1)
+        self._apply_update(H, R, y, valid, innovation, dof=1, partial=mask is not None)
 
     def _apply_update(
         self,
@@ -383,12 +458,15 @@ class ESKF:
         innovation: Tensor,
         *,
         dof: int,
+        partial: bool = False,
     ) -> None:
         """Shared Joseph-form update + gating for a linear measurement.
 
         ``H`` is ``(m, 15)`` (broadcast over the batch), ``R`` is ``(N, m, m)``,
         ``y`` is ``(N, m)``.  ``innovation`` is the ``(N, 6)`` block recorded on
-        the :class:`NavState`.
+        the :class:`NavState`.  With ``partial`` set, only rows carrying a valid
+        measurement are touched: rejected / masked rows keep their previous
+        innovation, NIS and nominal state bit-for-bit.
         """
         n, dev, dt_ = self._n, self.device, self.dtype
         m = H.shape[0]
@@ -419,32 +497,69 @@ class ESKF:
         # Commit accepted environments only.
         self.P = torch.where(accept.reshape(n, 1, 1), P_new, self.P)
         dx = torch.where(accept.reshape(n, 1), dx, torch.zeros_like(dx))
-        self._inject(dx)
-        self._symmetrize()
+        if partial:
+            self._inject(dx, rows=accept)
+        else:
+            self._inject(dx)
+        self._symmetrize(rows=accept if partial else None)
 
         # Record the last innovation / NIS (zeroed for invalid fixes).
         zero_inn = torch.zeros_like(innovation)
-        self._innovation = torch.where(valid.reshape(n, 1), innovation, zero_inn)
-        self._nis = torch.where(valid, nis, torch.zeros_like(nis))
+        if partial:
+            self._innovation = torch.where(
+                valid.reshape(n, 1), innovation, self._innovation
+            )
+            self._nis = torch.where(valid, nis, self._nis)
+        else:
+            self._innovation = torch.where(valid.reshape(n, 1), innovation, zero_inn)
+            self._nis = torch.where(valid, nis, torch.zeros_like(nis))
 
-    def _inject(self, dx: Tensor) -> None:
-        """Apply the a-posteriori error state to the nominal state."""
-        self.p = self.p + dx[:, _P]
-        self.v = self.v + dx[:, _V]
-        self.q = boxplus(self.q, dx[:, _TH])
-        self.b_g = self.b_g + dx[:, _BG]
-        self.b_a = self.b_a + dx[:, _BA]
-        self.w = self.w  # body rate is refreshed on the next predict
+    def _inject(self, dx: Tensor, rows: Tensor | None = None) -> None:
+        """Apply the a-posteriori error state to the nominal state.
 
-    def _symmetrize(self) -> None:
-        """Symmetrise ``P`` and clamp its diagonal to a small positive floor."""
-        self.P = 0.5 * (self.P + self.P.transpose(-1, -2))
-        diag = self.P.diagonal(dim1=-2, dim2=-1).clamp_min(_EPS)
-        # Rebuild with the clamped diagonal while keeping off-diagonals.
-        P = self.P.clone()
+        With ``rows`` only those environments are written, so a partial update
+        cannot renormalise the attitude of untouched rows.
+        """
+        if rows is None:
+            self.p = self.p + dx[:, _P]
+            self.v = self.v + dx[:, _V]
+            self.q = boxplus(self.q, dx[:, _TH])
+            self.b_g = self.b_g + dx[:, _BG]
+            self.b_a = self.b_a + dx[:, _BA]
+            self.w = self.w  # body rate is refreshed on the next predict
+            return
+        pos = rows.nonzero(as_tuple=True)[0]
+        if pos.numel() == 0:
+            return
+        self.p[pos] = self.p[pos] + dx[pos, _P]
+        self.v[pos] = self.v[pos] + dx[pos, _V]
+        self.q[pos] = boxplus(self.q[pos], dx[pos, _TH])
+        self.b_g[pos] = self.b_g[pos] + dx[pos, _BG]
+        self.b_a[pos] = self.b_a[pos] + dx[pos, _BA]
+
+    def _symmetrize(self, rows: Tensor | None = None) -> None:
+        """Symmetrise ``P`` and clamp its diagonal to a small positive floor.
+
+        With ``rows`` only those environments are rewritten; the rest keep
+        their exact bits.
+        """
+        if rows is None:
+            self.P = 0.5 * (self.P + self.P.transpose(-1, -2))
+            diag = self.P.diagonal(dim1=-2, dim2=-1).clamp_min(_EPS)
+            # Rebuild with the clamped diagonal while keeping off-diagonals.
+            P = self.P.clone()
+            idx = torch.arange(_N, device=self.device)
+            P[:, idx, idx] = diag
+            self.P = P
+            return
+        pos = rows.nonzero(as_tuple=True)[0]
+        if pos.numel() == 0:
+            return
+        block = 0.5 * (self.P[pos] + self.P[pos].transpose(-1, -2))
+        diag = block.diagonal(dim1=-2, dim2=-1).clamp_min(_EPS)
         idx = torch.arange(_N, device=self.device)
-        P[:, idx, idx] = diag
-        self.P = P
+        block[:, idx, idx] = diag
+        self.P[pos] = block
 
     def nav_state(self) -> NavState:
         """Snapshot the current posterior as a :class:`NavState`."""
@@ -459,13 +574,21 @@ class ESKF:
             wind=self._wind,
         )
 
-    def set_wind(self, wind: Any) -> None:
+    def set_wind(self, wind: Any, idx: Any = None) -> None:
         """Set the wind estimate carried on the :class:`NavState`.
 
         ``wind`` may be a single ``(3,)`` NED vector (broadcast to every
-        environment) or a batched ``(N, 3)`` tensor.
+        environment) or a batched ``(N, 3)`` tensor.  ``idx`` optionally limits
+        the write to a subset of environments (any batch-index form).
         """
         t = torch.as_tensor(wind, device=self.device, dtype=self.dtype)
+        if idx is not None:
+            pos = self._positions(idx, self._n, self.device)
+            k = pos.numel()
+            if t.ndim == 1 and t.shape[0] == 3:
+                t = t.reshape(1, 3).expand(k, 3)
+            self._wind[pos] = t.reshape(k, 3)
+            return
         if t.ndim == 1 and t.shape[0] == 3:
             t = t.reshape(1, 3).expand(self._n, 3)
         self._wind = t.reshape(self._n, 3).clone()

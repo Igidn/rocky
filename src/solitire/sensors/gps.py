@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 import torch
 from torch import Tensor
@@ -62,17 +63,18 @@ class GPSReading:
         )
 
 
-def _hash_unit(seed: Tensor, salt: int) -> Tensor:
+def _hash_unit(seed: Tensor, salt: int | Tensor) -> Tensor:
     """Deterministic pseudo-random value in ``[0, 1)`` from a float seed.
 
     A GLSL-style sine hash (same construction as the IMU / wind field) so the
     noise is a reproducible function of ``(seed, salt)`` rather than a draw from
-    the global RNG.  The argument is formed in ``float64`` and only the final
-    ``[0, 1)`` value is cast back: in ``float32`` the large pre-``sin`` argument
-    loses so much precision that distinct seeds collide (the default env dtype
-    is float32).
+    the global RNG.  ``salt`` may be a per-environment tensor.  The argument is
+    formed in ``float64`` and only the final ``[0, 1)`` value is cast back: in
+    ``float32`` the large pre-``sin`` argument loses so much precision that
+    distinct seeds collide (the default env dtype is float32).
     """
-    x = seed.to(torch.float64) * 12.9898 + salt * 78.233
+    salt_term = salt.to(torch.float64) * 78.233 if torch.is_tensor(salt) else salt * 78.233
+    x = seed.to(torch.float64) * 12.9898 + salt_term
     v = torch.sin(x) * 43758.5453
     return (v - torch.floor(v)).to(seed.dtype)
 
@@ -93,7 +95,7 @@ class GPSModel:
 
     def __init__(self, cfg: GPSConfig | None = None) -> None:
         self._apply_config(cfg if cfg is not None else GPSConfig())
-        self._call = 0
+        self._call: Tensor | None = None
 
     def _apply_config(self, cfg: GPSConfig) -> None:
         """Cache the config scalars used on the hot path."""
@@ -123,7 +125,17 @@ class GPSModel:
         """
         if cfg is not None:
             self._apply_config(cfg)
-        self._call = 0
+        self._call = (
+            None
+            if n is None
+            else torch.zeros(int(n), dtype=torch.int64, device=device or "cpu")
+        )
+        return self
+
+    def reset_indices(self, idx: Any) -> GPSModel:
+        """Zero the noise counter for only the selected environments."""
+        if self._call is not None:
+            self._call[idx] = 0
         return self
 
     def _seeds(self, key: object, n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
@@ -141,7 +153,7 @@ class GPSModel:
             return flat.to(device=device, dtype=dtype)
         return torch.full((n,), float(key), device=device, dtype=dtype)  # type: ignore[arg-type]
 
-    def _noise(self, seeds: Tensor, std: float, salt: int) -> Tensor:
+    def _noise(self, seeds: Tensor, std: float, salt: int | Tensor) -> Tensor:
         """White Gaussian noise ``[N, 3]`` from per-env ``seeds`` (Box-Muller)."""
         n = seeds.shape[0]
         if std == 0.0 or n == 0:
@@ -153,12 +165,15 @@ class GPSModel:
             out[:, c] = torch.sqrt(-2.0 * torch.log(u1)) * torch.cos(_TWO_PI * u2)
         return std * out
 
-    def sample(self, truth: TruthState, key: object = None) -> GPSReading:
+    def sample(
+        self, truth: TruthState, key: object = None, mask: Tensor | None = None
+    ) -> GPSReading:
         """Return the GPS fix for ``truth`` (batched ``[N]``).
 
         ``key`` may be ``None``, a scalar, a length-``N`` (or length-1) tensor of
         per-environment seeds, or a :class:`torch.Generator`.  The same key
-        sequence reproduces the same fixes.
+        sequence reproduces the same fixes.  ``mask`` optionally limits the
+        call-counter advance to a subset of rows.
         """
         p = truth.p
         v = truth.v
@@ -170,8 +185,15 @@ class GPSModel:
             return GPSReading(position=empty, velocity=empty.clone(), valid=valid)
 
         seeds = self._seeds(key, n, device, dtype)
+        if self._call is None or self._call.shape[0] != n or self._call.device != device:
+            self._call = torch.zeros(n, dtype=torch.int64, device=device)
         salt = self._call * 1009
-        self._call += 1
+        advance = (
+            torch.ones(n, dtype=torch.int64, device=device)
+            if mask is None
+            else mask.to(device=device, dtype=torch.int64).reshape(n)
+        )
+        self._call = self._call + advance
 
         pos_bias = _vec(self.cfg.position_bias_m, device, dtype)
         vel_bias = _vec(self.cfg.velocity_bias_m_s, device, dtype)

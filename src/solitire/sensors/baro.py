@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 from torch import Tensor
@@ -55,15 +56,17 @@ class BaroReading:
         return BaroReading(altitude=self.altitude.to(device), valid=self.valid.to(device))
 
 
-def _hash_unit(seed: Tensor, salt: int) -> Tensor:
+def _hash_unit(seed: Tensor, salt: int | Tensor) -> Tensor:
     """Deterministic pseudo-random value in ``[0, 1)`` from a float seed.
 
     A GLSL-style sine hash (same construction as the IMU / GPS / wind field) so
     the noise is a reproducible function of ``(seed, salt)`` rather than a draw
-    from the global RNG.  Formed in ``float64`` so distinct seeds stay injective
-    in float32 (the default env dtype).
+    from the global RNG.  ``salt`` may be a per-environment tensor.  Formed in
+    ``float64`` so distinct seeds stay injective in float32 (the default env
+    dtype).
     """
-    x = seed.to(torch.float64) * 12.9898 + salt * 78.233
+    salt_term = salt.to(torch.float64) * 78.233 if torch.is_tensor(salt) else salt * 78.233
+    x = seed.to(torch.float64) * 12.9898 + salt_term
     v = torch.sin(x) * 43758.5453
     return (v - torch.floor(v)).to(seed.dtype)
 
@@ -78,7 +81,7 @@ class BaroModel:
 
     def __init__(self, cfg: BaroConfig | None = None) -> None:
         self._apply_config(cfg if cfg is not None else BaroConfig())
-        self._call = 0
+        self._call: Tensor | None = None
 
     def _apply_config(self, cfg: BaroConfig) -> None:
         """Cache the config scalars used on the hot path."""
@@ -110,7 +113,17 @@ class BaroModel:
         """
         if cfg is not None:
             self._apply_config(cfg)
-        self._call = 0
+        self._call = (
+            None
+            if n is None
+            else torch.zeros(int(n), dtype=torch.int64, device=device or "cpu")
+        )
+        return self
+
+    def reset_indices(self, idx: Any) -> BaroModel:
+        """Zero the noise counter for only the selected environments."""
+        if self._call is not None:
+            self._call[idx] = 0
         return self
 
     def _seeds(self, key: object, n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
@@ -128,7 +141,7 @@ class BaroModel:
             return flat.to(device=device, dtype=dtype)
         return torch.full((n,), float(key), device=device, dtype=dtype)  # type: ignore[arg-type]
 
-    def _noise(self, seeds: Tensor, salt: int) -> Tensor:
+    def _noise(self, seeds: Tensor, salt: int | Tensor) -> Tensor:
         """White Gaussian noise ``[N]`` from per-env ``seeds`` (Box-Muller)."""
         n = seeds.shape[0]
         if self._std == 0.0 or n == 0:
@@ -137,12 +150,15 @@ class BaroModel:
         u2 = _hash_unit(seeds, salt + 1)
         return self._std * torch.sqrt(-2.0 * torch.log(u1)) * torch.cos(_TWO_PI * u2)
 
-    def sample(self, truth: TruthState, key: object = None) -> BaroReading:
+    def sample(
+        self, truth: TruthState, key: object = None, mask: Tensor | None = None
+    ) -> BaroReading:
         """Return the barometric altitude for ``truth`` (batched ``[N]``).
 
         ``key`` may be ``None``, a scalar, a length-``N`` (or length-1) tensor of
         per-environment seeds, or a :class:`torch.Generator`.  The same key
-        sequence reproduces the same samples.
+        sequence reproduces the same samples.  ``mask`` optionally limits the
+        call-counter advance to a subset of rows.
         """
         p = truth.p
         t = truth.t
@@ -157,8 +173,15 @@ class BaroModel:
         alt = -p[:, 2]
 
         seeds = self._seeds(key, n, device, dtype)
+        if self._call is None or self._call.shape[0] != n or self._call.device != device:
+            self._call = torch.zeros(n, dtype=torch.int64, device=device)
         salt = self._call * 1009
-        self._call += 1
+        advance = (
+            torch.ones(n, dtype=torch.int64, device=device)
+            if mask is None
+            else mask.to(device=device, dtype=torch.int64).reshape(n)
+        )
+        self._call = self._call + advance
 
         # ``t`` is episode time (seconds since reset); drift is a slow linear
         # ramp on top of the true altitude (e.g. a leaking static port).
