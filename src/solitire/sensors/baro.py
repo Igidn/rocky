@@ -8,6 +8,7 @@ import torch
 from torch import Tensor
 
 from ..plant.state import TruthState
+from .faults import fault_scalar, has_fault, infer_fault_batch
 
 __all__ = ["BaroConfig", "BaroModel", "BaroReading"]
 
@@ -82,6 +83,8 @@ class BaroModel:
     def __init__(self, cfg: BaroConfig | None = None) -> None:
         self._apply_config(cfg if cfg is not None else BaroConfig())
         self._call: Tensor | None = None
+        # Per-environment drift fault; ``None`` uses the scalar config.
+        self._drift_fault: Tensor | None = None
 
     def _apply_config(self, cfg: BaroConfig) -> None:
         """Cache the config scalars used on the hot path."""
@@ -97,6 +100,12 @@ class BaroModel:
         """Construct from a :class:`BaroConfig`."""
         return cls(cfg)
 
+    def _fault_drift(
+        self, faults: Any, n: int, device: torch.device, dtype: torch.dtype
+    ) -> Tensor:
+        """Extract the per-environment drift fault."""
+        return fault_scalar(faults, "baro_drift_m_s", n, device, dtype, 0.0)
+
     def reset(
         self,
         n: int | None = None,
@@ -104,15 +113,26 @@ class BaroModel:
         cfg: BaroConfig | None = None,
         device: str | torch.device | None = None,
         dtype: torch.dtype | None = None,
+        faults: Any = None,
     ) -> BaroModel:
         """Clear the noise counter for a new episode.
 
         ``cfg`` optionally swaps in a fresh :class:`BaroConfig` (e.g. per-episode
-        bias/drift drawn by the dispersion sampler, T18).  ``n`` / ``device`` /
-        ``dtype`` are accepted for API symmetry with the other batched models.
+        bias/drift drawn by the dispersion sampler, T18).  ``faults`` optionally
+        supplies a per-environment drift fault (``baro_drift_m_s``); when absent
+        or neutral the scalar config is used unchanged.
         """
         if cfg is not None:
             self._apply_config(cfg)
+        dev = torch.device(device or "cpu")
+        dt = dtype if dtype is not None else torch.get_default_dtype()
+        batch = n if n is not None else infer_fault_batch(faults)
+        drift = (
+            self._fault_drift(faults, int(batch), dev, dt)
+            if faults is not None and batch is not None
+            else torch.zeros(0, device=dev, dtype=dt)
+        )
+        self._drift_fault = drift if has_fault(drift) else None
         self._call = (
             None
             if n is None
@@ -120,10 +140,30 @@ class BaroModel:
         )
         return self
 
-    def reset_indices(self, idx: Any) -> BaroModel:
+    def reset_indices(self, idx: Any, faults: Any = None) -> BaroModel:
         """Zero the noise counter for only the selected environments."""
-        if self._call is not None:
-            self._call[idx] = 0
+        if self._call is None:
+            return self
+        full_n = self._call.shape[0]
+        pos = torch.arange(full_n, device=self._call.device)[idx]
+        pos = pos.reshape(-1).to(torch.int64)
+        self._call[pos] = 0
+        if faults is not None and pos.numel() > 0:
+            dev = self._call.device
+            dt = (
+                self._drift_fault.dtype
+                if self._drift_fault is not None
+                else torch.get_default_dtype()
+            )
+            fresh = self._fault_drift(faults, pos.numel(), dev, dt)
+            base = (
+                self._drift_fault
+                if self._drift_fault is not None
+                else torch.zeros((full_n,), device=dev, dtype=dt)
+            )
+            drift = base.clone()
+            drift[pos] = fresh
+            self._drift_fault = drift if has_fault(drift) else None
         return self
 
     def _seeds(self, key: object, n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
@@ -185,7 +225,8 @@ class BaroModel:
 
         # ``t`` is episode time (seconds since reset); drift is a slow linear
         # ramp on top of the true altitude (e.g. a leaking static port).
-        drift = self._drift * t
+        drift_rate = self._drift if self._drift_fault is None else self._drift_fault
+        drift = drift_rate * t
         altitude = alt + self._bias + drift + self._noise(seeds, 11 + salt)
 
         if self._dropout > 0.0:

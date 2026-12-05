@@ -8,6 +8,7 @@ import torch
 from torch import Tensor
 
 from ..plant.state import TruthState
+from .faults import fault_scalar, has_fault, infer_fault_batch
 
 __all__ = ["AltimeterConfig", "AltimeterModel", "AltimeterReading"]
 
@@ -84,6 +85,8 @@ class AltimeterModel:
     def __init__(self, cfg: AltimeterConfig | None = None) -> None:
         self._apply_config(cfg if cfg is not None else AltimeterConfig())
         self._call: Tensor | None = None
+        # Per-environment extra noise; ``None`` uses the scalar config.
+        self._std_fault: Tensor | None = None
 
     def _apply_config(self, cfg: AltimeterConfig) -> None:
         """Cache the config scalars used on the hot path."""
@@ -99,6 +102,14 @@ class AltimeterModel:
         """Construct from an :class:`AltimeterConfig`."""
         return cls(cfg)
 
+    def _fault_std(
+        self, faults: Any, n: int, device: torch.device, dtype: torch.dtype
+    ) -> Tensor:
+        """Extract the per-environment extra noise standard deviation."""
+        return fault_scalar(
+            faults, "altimeter_noise_std_m", n, device, dtype, 0.0
+        )
+
     def reset(
         self,
         n: int | None = None,
@@ -106,16 +117,27 @@ class AltimeterModel:
         cfg: AltimeterConfig | None = None,
         device: str | torch.device | None = None,
         dtype: torch.dtype | None = None,
+        faults: Any = None,
     ) -> AltimeterModel:
         """Clear the noise counter for a new episode.
 
         ``cfg`` optionally swaps in a fresh :class:`AltimeterConfig` (e.g.
-        per-episode bias drawn by the dispersion sampler, T18).  ``n`` /
-        ``device`` / ``dtype`` are accepted for API symmetry with the other
-        batched models.
+        per-episode bias drawn by the dispersion sampler, T18).  ``faults``
+        optionally supplies extra per-environment noise
+        (``altimeter_noise_std_m``); when absent or neutral the scalar config is
+        used unchanged.
         """
         if cfg is not None:
             self._apply_config(cfg)
+        dev = torch.device(device or "cpu")
+        dt = dtype if dtype is not None else torch.get_default_dtype()
+        batch = n if n is not None else infer_fault_batch(faults)
+        std = (
+            self._fault_std(faults, int(batch), dev, dt)
+            if faults is not None and batch is not None
+            else torch.zeros(0, device=dev, dtype=dt)
+        )
+        self._std_fault = std if has_fault(std) else None
         self._call = (
             None
             if n is None
@@ -123,10 +145,30 @@ class AltimeterModel:
         )
         return self
 
-    def reset_indices(self, idx: Any) -> AltimeterModel:
+    def reset_indices(self, idx: Any, faults: Any = None) -> AltimeterModel:
         """Zero the noise counter for only the selected environments."""
-        if self._call is not None:
-            self._call[idx] = 0
+        if self._call is None:
+            return self
+        full_n = self._call.shape[0]
+        pos = torch.arange(full_n, device=self._call.device)[idx]
+        pos = pos.reshape(-1).to(torch.int64)
+        self._call[pos] = 0
+        if faults is not None and pos.numel() > 0:
+            dev = self._call.device
+            dt = (
+                self._std_fault.dtype
+                if self._std_fault is not None
+                else torch.get_default_dtype()
+            )
+            fresh = self._fault_std(faults, pos.numel(), dev, dt)
+            base = (
+                self._std_fault
+                if self._std_fault is not None
+                else torch.zeros((full_n,), device=dev, dtype=dt)
+            )
+            std = base.clone()
+            std[pos] = fresh
+            self._std_fault = std if has_fault(std) else None
         return self
 
     def _seeds(self, key: object, n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
@@ -147,11 +189,14 @@ class AltimeterModel:
     def _noise(self, seeds: Tensor, salt: int | Tensor) -> Tensor:
         """White Gaussian noise ``[N]`` from per-env ``seeds`` (Box-Muller)."""
         n = seeds.shape[0]
-        if self._std == 0.0 or n == 0:
+        std = self._std if self._std_fault is None else self._std_fault
+        if (torch.is_tensor(std) and not bool(std.any())) or (
+            not torch.is_tensor(std) and std == 0.0
+        ) or n == 0:
             return torch.zeros(n, device=seeds.device, dtype=seeds.dtype)
         u1 = _hash_unit(seeds, salt).clamp_min(1e-7)
         u2 = _hash_unit(seeds, salt + 1)
-        return self._std * torch.sqrt(-2.0 * torch.log(u1)) * torch.cos(_TWO_PI * u2)
+        return std * torch.sqrt(-2.0 * torch.log(u1)) * torch.cos(_TWO_PI * u2)
 
     def sample(
         self, truth: TruthState, key: object = None, mask: Tensor | None = None

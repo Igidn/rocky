@@ -9,6 +9,7 @@ from torch import Tensor
 
 from ..plant.state import TruthState
 from ..quat import conjugate, rotate
+from .faults import fault_vector, has_fault, infer_fault_batch
 
 __all__ = ["IMUConfig", "IMUModel", "IMUReading"]
 
@@ -94,6 +95,11 @@ class IMUModel:
         self._prev_v: Tensor | None = None
         # Per-environment call counter; decorrelates successive noise draws.
         self._call: Tensor | None = None
+        # Per-environment fault offsets; ``None`` falls back to the scalar config.
+        self._gyro_bias_fault: Tensor | None = None
+        self._accel_bias_fault: Tensor | None = None
+        self._gyro_scale_fault: Tensor | None = None
+        self._accel_scale_fault: Tensor | None = None
 
     def _apply_config(self, cfg: IMUConfig) -> None:
         """Cache the config scalars used on the hot path."""
@@ -108,6 +114,41 @@ class IMUModel:
         """Construct from an :class:`IMUConfig`."""
         return cls(cfg)
 
+    def _fault_values(
+        self,
+        faults: Any,
+        n: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Extract the per-environment bias / scale tensors from ``faults``."""
+        return (
+            fault_vector(faults, "imu_gyro_bias_rad_s", n, device, dtype, 3, 0.0),
+            fault_vector(faults, "imu_accel_bias_m_s2", n, device, dtype, 3, 0.0),
+            fault_vector(faults, "imu_gyro_scale", n, device, dtype, 3, 1.0),
+            fault_vector(faults, "imu_accel_scale", n, device, dtype, 3, 1.0),
+        )
+
+    def _set_faults(self, values: tuple[Tensor, Tensor, Tensor, Tensor]) -> None:
+        """Store the fault tensors, or drop them when every entry is neutral."""
+        gyro_bias, accel_bias, gyro_scale, accel_scale = values
+        active = (
+            has_fault(gyro_bias)
+            or has_fault(accel_bias)
+            or has_fault(gyro_scale, 1.0)
+            or has_fault(accel_scale, 1.0)
+        )
+        if active:
+            self._gyro_bias_fault = gyro_bias
+            self._accel_bias_fault = accel_bias
+            self._gyro_scale_fault = gyro_scale
+            self._accel_scale_fault = accel_scale
+        else:
+            self._gyro_bias_fault = None
+            self._accel_bias_fault = None
+            self._gyro_scale_fault = None
+            self._accel_scale_fault = None
+
     def reset(
         self,
         n: int | None = None,
@@ -115,18 +156,35 @@ class IMUModel:
         cfg: IMUConfig | None = None,
         device: str | torch.device | None = None,
         dtype: torch.dtype | None = None,
+        faults: Any = None,
     ) -> IMUModel:
         """Clear the velocity history and noise counter for a new episode.
 
         ``cfg`` optionally swaps in a fresh :class:`IMUConfig` (e.g. per-episode
         bias/scale drawn by the dispersion sampler, T18); the cached scalars are
-        re-extracted.  ``n`` / ``device`` / ``dtype`` are accepted for API
-        symmetry with the other batched models; the history is (re)built lazily
-        on the next :meth:`sample` call.  The environment should prime the sensor
-        by calling :meth:`sample` once on the initial truth after resetting.
+        re-extracted.  ``faults`` optionally supplies per-environment bias /
+        scale errors (``imu_gyro_bias_rad_s``, ``imu_gyro_scale``, ...); when
+        absent or neutral the scalar config is used unchanged.  The history is
+        (re)built lazily on the next :meth:`sample` call.  The environment should
+        prime the sensor by calling :meth:`sample` once on the initial truth
+        after resetting.
         """
         if cfg is not None:
             self._apply_config(cfg)
+        dev = torch.device(device or "cpu")
+        dt = dtype if dtype is not None else torch.get_default_dtype()
+        batch = n if n is not None else infer_fault_batch(faults)
+        if faults is not None and batch is not None:
+            self._set_faults(self._fault_values(faults, int(batch), dev, dt))
+        else:
+            self._set_faults(
+                (
+                    torch.zeros((0, 3), device=dev, dtype=dt),
+                    torch.zeros((0, 3), device=dev, dtype=dt),
+                    torch.ones((0, 3), device=dev, dtype=dt),
+                    torch.ones((0, 3), device=dev, dtype=dt),
+                )
+            )
         self._prev_t = None
         self._prev_v = None
         self._call = (
@@ -136,23 +194,56 @@ class IMUModel:
         )
         return self
 
-    def reset_indices(self, idx: Any, state: TruthState | None = None) -> IMUModel:
+    def reset_indices(
+        self,
+        idx: Any,
+        state: TruthState | None = None,
+        faults: Any = None,
+    ) -> IMUModel:
         """Re-prime only the selected environments after a partial reset.
 
         The rows are given a fresh call counter (one, matching the priming
         sample a full :meth:`reset` performs) and their finite-difference
         history is set to ``state`` so the next sample sees zero acceleration
-        instead of differencing against a stale pre-reset velocity.
+        instead of differencing against a stale pre-reset velocity.  ``faults``
+        optionally replaces the selected rows' fault tensors.
         """
         if self._call is None:
             return self
-        pos = torch.arange(self._call.shape[0], device=self._call.device)[idx]
+        full_n = self._call.shape[0]
+        pos = torch.arange(full_n, device=self._call.device)[idx]
         pos = pos.reshape(-1).to(torch.int64)
         self._call[pos] = 1
         if state is not None and self._prev_v is not None and self._prev_t is not None:
             dev, dt = self._prev_v.device, self._prev_v.dtype
             self._prev_v[pos] = state.v.to(device=dev, dtype=dt)
             self._prev_t[pos] = state.t.to(device=dev, dtype=dt)
+        if faults is not None and pos.numel() > 0:
+            dev = self._call.device
+            dt = (
+                self._prev_v.dtype
+                if self._prev_v is not None
+                else torch.get_default_dtype()
+            )
+            fresh = self._fault_values(faults, pos.numel(), dev, dt)
+            base = (
+                self._gyro_bias_fault,
+                self._accel_bias_fault,
+                self._gyro_scale_fault,
+                self._accel_scale_fault,
+            )
+            neutral = (
+                torch.zeros((full_n, 3), device=dev, dtype=dt),
+                torch.zeros((full_n, 3), device=dev, dtype=dt),
+                torch.ones((full_n, 3), device=dev, dtype=dt),
+                torch.ones((full_n, 3), device=dev, dtype=dt),
+            )
+            merged = []
+            for current, default, new in zip(base, neutral, fresh, strict=True):
+                full = default if current is None else current.clone()
+                full[pos] = new
+                merged.append(full)
+            self._set_faults((merged[0], merged[1], merged[2], merged[3]))
         return self
 
     def _seeds(self, key: object, n: int, device: torch.device, dtype: torch.dtype) -> Tensor:
@@ -230,15 +321,19 @@ class IMUModel:
         )
         self._call = self._call + advance
 
-        gyro_scale = _vec(self.cfg.gyro_scale, device, dtype)
-        gyro_bias = _vec(self.cfg.gyro_bias_rad_s, device, dtype)
-        accel_scale = _vec(self.cfg.accel_scale, device, dtype)
-        accel_bias = _vec(self.cfg.accel_bias_m_s2, device, dtype)
+        gyro_noise = self._noise(seeds, self._gyro_std, 11 + salt)
+        accel_noise = self._noise(seeds, self._accel_std, 101 + salt)
+        if self._gyro_scale_fault is None:
+            gyro_scale = _vec(self.cfg.gyro_scale, device, dtype)
+            gyro_bias = _vec(self.cfg.gyro_bias_rad_s, device, dtype)
+            accel_scale = _vec(self.cfg.accel_scale, device, dtype)
+            accel_bias = _vec(self.cfg.accel_bias_m_s2, device, dtype)
+        else:
+            gyro_scale = self._gyro_scale_fault
+            gyro_bias = self._gyro_bias_fault
+            accel_scale = self._accel_scale_fault
+            accel_bias = self._accel_bias_fault
 
-        gyro = gyro_scale * truth.w + gyro_bias + self._noise(seeds, self._gyro_std, 11 + salt)
-        accel = (
-            accel_scale * f_body
-            + accel_bias
-            + self._noise(seeds, self._accel_std, 101 + salt)
-        )
+        gyro = gyro_scale * truth.w + gyro_bias + gyro_noise
+        accel = accel_scale * f_body + accel_bias + accel_noise
         return IMUReading(gyro=gyro, accel=accel)

@@ -7,7 +7,7 @@ from typing import Any, cast
 import torch
 from torch import Tensor
 
-from ..config import DispersionConfig, EnvConfig, VehicleConfig
+from ..config import DispersionConfig, EnvConfig, FaultConfig, VehicleConfig
 from ..plant.state import TruthState, zeros_state
 from ..plant.vehicle import VehicleModel
 from ..quat import from_euler, normalize
@@ -25,6 +25,17 @@ _WIND_SPEED, _WIND_DIR, _WIND_GUST = 5, 6, 7
 _GIMBAL = 8
 _POS_X, _POS_Y, _POS_Z = 10, 11, 12
 _VEL_X, _VEL_Y, _VEL_Z = 13, 14, 15
+
+# Fault draws live in their own salt block so enabling them never shifts the
+# nominal dispersion sequence above.
+_IMU_GYRO_BIAS, _IMU_ACCEL_BIAS = 30, 33
+_IMU_GYRO_SCALE, _IMU_ACCEL_SCALE = 36, 39
+_GPS_LATENCY, _GPS_DROPOUT = 42, 43
+_BARO_DRIFT, _ALTIMETER_NOISE = 44, 45
+_ACT_THROTTLE_BIAS, _ACT_THROTTLE_SCALE = 46, 47
+_ACT_GIMBAL_BIAS, _ACT_GIMBAL_SCALE = 48, 50
+_ACT_FIN_SCALE = 52
+
 _NORMAL_OFFSET = 101
 
 #: Gust amplitude as a fraction of the sampled mean wind speed.  The gust
@@ -57,6 +68,9 @@ _NEUTRAL_DISPERSIONS = DispersionConfig(
     initial_velocity_std_m_s=0.0,
 )
 
+#: Neutral fault section: every range is zero, so no fault is injected.
+_NEUTRAL_FAULTS = FaultConfig()
+
 
 def _resolve_env(cfg: Any) -> EnvConfig | None:
     """Extract an :class:`EnvConfig` from an ``AppConfig`` / ``EnvConfig`` / None."""
@@ -74,6 +88,39 @@ def _resolve_dispersions(cfg: Any) -> DispersionConfig:
     if env is not None and isinstance(env.dispersions, DispersionConfig):
         return env.dispersions
     return _NEUTRAL_DISPERSIONS
+
+
+def _resolve_faults(cfg: Any) -> FaultConfig:
+    """Resolve the :class:`FaultConfig` from any accepted config object."""
+    if isinstance(cfg, FaultConfig):
+        return cfg
+    env = _resolve_env(cfg)
+    if env is not None and isinstance(env.faults, FaultConfig):
+        return env.faults
+    return _NEUTRAL_FAULTS
+
+
+def _validate_faults(faults: FaultConfig) -> None:
+    """Reject negative fault ranges (they would flip the intended bound)."""
+    for name in (
+        "imu_gyro_bias_rad_s",
+        "imu_accel_bias_m_s2",
+        "imu_gyro_scale",
+        "imu_accel_scale",
+        "gps_latency_s",
+        "gps_dropout_prob",
+        "baro_drift_m_s",
+        "altimeter_noise_std_m",
+        "actuator_throttle_bias",
+        "actuator_throttle_scale",
+        "actuator_gimbal_bias_rad",
+        "actuator_gimbal_scale",
+        "actuator_fin_scale",
+    ):
+        if float(getattr(faults, name)) < 0.0:
+            raise ValueError(f"fault {name} must be >= 0")
+    if float(faults.gps_dropout_prob) > 1.0:
+        raise ValueError("fault gps_dropout_prob must be <= 1")
 
 
 def _validate_dispersions(disp: DispersionConfig) -> None:
@@ -175,6 +222,15 @@ def _uniform(seeds: Tensor, salt: int, dtype: torch.dtype) -> Tensor:
 def _symmetric(seeds: Tensor, salt: int, half_width: float, dtype: torch.dtype) -> Tensor:
     """Uniform draw in ``[-half_width, half_width]``."""
     return (2.0 * _uniform(seeds, salt, dtype) - 1.0) * float(half_width)
+
+
+def _symmetric_axes(
+    seeds: Tensor, salt: int, half_width: float, dtype: torch.dtype, axes: int
+) -> Tensor:
+    """Per-axis symmetric draw ``[N, axes]``, one salt per axis."""
+    return torch.stack(
+        [_symmetric(seeds, salt + c, half_width, dtype) for c in range(axes)], dim=-1
+    )
 
 
 def _normal(seeds: Tensor, salt: int, dtype: torch.dtype) -> Tensor:
@@ -385,10 +441,12 @@ def sample_dispersions(
     (inertia is a function of ``m_prop`` and the vehicle's mass table clamps at
     full tank anyway).
 
-    Sensor faults (IMU bias/scale, GPS latency/dropout, baro drift, altimeter
-    noise) are not sampled here: ``DispersionConfig`` does not define ranges for
-    them and the sensor models own their own noise.  They can be carried in
-    ``EpisodeParams.extra`` by a future split without changing this interface.
+    Sensor and actuator faults come from the environment's
+    :class:`~solitire.config.FaultConfig` section and are returned alongside
+    the dispersions (``imu_*``, ``gps_*``, ``baro_*``, ``altimeter_*`` and
+    ``actuator_*`` entries).  They land in ``EpisodeParams.extra`` when a row is
+    rebuilt with :meth:`~solitire.env.types.EpisodeParams.from_dict`.  With a
+    neutral fault section every entry is a no-op (zero offset, unit gain).
     """
     if isinstance(n, bool) or not isinstance(n, int):
         raise TypeError(f"n must be an int, got {type(n).__name__}")
@@ -397,6 +455,8 @@ def sample_dispersions(
 
     disp = _resolve_dispersions(cfg)
     _validate_dispersions(disp)
+    faults = _resolve_faults(cfg)
+    _validate_faults(faults)
     vehicle_cfg = _resolve_vehicle_config(cfg)
 
     if vehicle is not None:
@@ -431,6 +491,40 @@ def sample_dispersions(
     wind_speed = _uniform(seeds, _WIND_SPEED, dtype) * float(disp.wind_max_m_s)
     wind_direction_deg = _uniform(seeds, _WIND_DIR, dtype) * 360.0
     gust_intensity = _uniform(seeds, _WIND_GUST, dtype) * _GUST_FRACTION * wind_speed
+
+    imu_gyro_bias = _symmetric_axes(
+        seeds, _IMU_GYRO_BIAS, faults.imu_gyro_bias_rad_s, dtype, 3
+    )
+    imu_accel_bias = _symmetric_axes(
+        seeds, _IMU_ACCEL_BIAS, faults.imu_accel_bias_m_s2, dtype, 3
+    )
+    imu_gyro_scale = 1.0 + _symmetric_axes(
+        seeds, _IMU_GYRO_SCALE, faults.imu_gyro_scale, dtype, 3
+    )
+    imu_accel_scale = 1.0 + _symmetric_axes(
+        seeds, _IMU_ACCEL_SCALE, faults.imu_accel_scale, dtype, 3
+    )
+    gps_latency = _uniform(seeds, _GPS_LATENCY, dtype) * float(faults.gps_latency_s)
+    gps_dropout = _uniform(seeds, _GPS_DROPOUT, dtype) * float(faults.gps_dropout_prob)
+    baro_drift = _symmetric(seeds, _BARO_DRIFT, faults.baro_drift_m_s, dtype)
+    altimeter_noise = _uniform(seeds, _ALTIMETER_NOISE, dtype) * float(
+        faults.altimeter_noise_std_m
+    )
+    actuator_throttle_bias = _symmetric(
+        seeds, _ACT_THROTTLE_BIAS, faults.actuator_throttle_bias, dtype
+    )
+    actuator_throttle_scale = 1.0 + _symmetric(
+        seeds, _ACT_THROTTLE_SCALE, faults.actuator_throttle_scale, dtype
+    )
+    actuator_gimbal_bias = _symmetric_axes(
+        seeds, _ACT_GIMBAL_BIAS, faults.actuator_gimbal_bias_rad, dtype, 2
+    )
+    actuator_gimbal_scale = 1.0 + _symmetric_axes(
+        seeds, _ACT_GIMBAL_SCALE, faults.actuator_gimbal_scale, dtype, 2
+    )
+    actuator_fin_scale = 1.0 + _symmetric_axes(
+        seeds, _ACT_FIN_SCALE, faults.actuator_fin_scale, dtype, 2
+    )
 
 
     pos_std = float(disp.initial_position_std_m)
@@ -485,6 +579,19 @@ def sample_dispersions(
         "gimbal_misalignment_deg": gimbal_misalignment_deg,
         "initial_position_m": position,
         "initial_velocity_m_s": velocity,
+        "imu_gyro_bias_rad_s": imu_gyro_bias,
+        "imu_accel_bias_m_s2": imu_accel_bias,
+        "imu_gyro_scale": imu_gyro_scale,
+        "imu_accel_scale": imu_accel_scale,
+        "gps_latency_s": gps_latency,
+        "gps_dropout_prob": gps_dropout,
+        "baro_drift_m_s": baro_drift,
+        "altimeter_noise_std_m": altimeter_noise,
+        "actuator_throttle_bias": actuator_throttle_bias,
+        "actuator_throttle_scale": actuator_throttle_scale,
+        "actuator_gimbal_bias_rad": actuator_gimbal_bias,
+        "actuator_gimbal_scale": actuator_gimbal_scale,
+        "actuator_fin_scale": actuator_fin_scale,
     }
     if init is not None:
         truth, params = _apply_initial_condition(
