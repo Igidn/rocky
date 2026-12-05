@@ -64,7 +64,6 @@ class RunningStats:
         self._mean: Tensor | None = None
         self._m2: Tensor | None = None
 
-    # -- read-only state ---------------------------------------------------
     @property
     def count(self) -> int:
         """Number of samples folded into the statistics."""
@@ -78,18 +77,18 @@ class RunningStats:
     @property
     def mean(self) -> Tensor:
         """Per-feature mean, shaped like the feature shape."""
+        shape = self.feature_shape
         if self._mean is None:
-            shape = self.feature_shape
-            return torch.zeros(shape if self._feature_shape is not None else (0,), dtype=_ACC_DTYPE)
-        return self._mean.reshape(self._feature_shape)
+            return torch.zeros(shape if shape else (0,), dtype=_ACC_DTYPE)
+        return self._mean.reshape(shape)
 
     @property
     def var(self) -> Tensor:
         """Per-feature population variance."""
+        shape = self.feature_shape
         if self._count == 0 or self._m2 is None:
-            shape = self.feature_shape
-            return torch.zeros(shape if self._feature_shape is not None else (0,), dtype=_ACC_DTYPE)
-        return (self._m2 / self._count).reshape(self._feature_shape)
+            return torch.zeros(shape if shape else (0,), dtype=_ACC_DTYPE)
+        return (self._m2 / self._count).reshape(shape)
 
     @property
     def std(self) -> Tensor:
@@ -100,10 +99,9 @@ class RunningStats:
         """
         if self._count == 0:
             shape = self.feature_shape
-            return torch.ones(shape if self._feature_shape is not None else (0,), dtype=_ACC_DTYPE)
+            return torch.ones(shape if shape else (0,), dtype=_ACC_DTYPE)
         return self.var.sqrt().clamp_min(self.eps)
 
-    # -- accumulation ------------------------------------------------------
     def update(self, tensor: Tensor) -> RunningStats:
         """Fold a batch of samples into the statistics and return ``self``.
 
@@ -139,7 +137,7 @@ class RunningStats:
         batch_mean = t.mean(dim=0)
         batch_m2 = (t - batch_mean).square().sum(dim=0)
 
-        if self._count == 0:
+        if self._count == 0 or self._mean is None or self._m2 is None:
             self._mean = batch_mean
             self._m2 = batch_m2
             self._count = n
@@ -188,7 +186,6 @@ class RunningStats:
         self._count = total
         return self
 
-    # -- utilities ---------------------------------------------------------
     def clone(self) -> RunningStats:
         """Return an independent copy."""
         out = RunningStats(self._feature_shape, eps=self.eps)
