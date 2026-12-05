@@ -136,7 +136,7 @@ class StateInjection(nn.Module):
         """Check shapes and dtypes, returning a normalized event tensor."""
         if not isinstance(hidden, Tensor):
             raise TypeError(f"hidden must be a torch.Tensor, got {type(hidden).__name__}")
-        if hidden.dim() < 2 or hidden.shape[-1] != self.hidden_size:
+        if hidden.dim() < 1 or hidden.shape[-1] != self.hidden_size:
             raise ValueError(
                 f"hidden must have shape (..., {self.hidden_size}), got {tuple(hidden.shape)}"
             )
@@ -150,11 +150,16 @@ class StateInjection(nn.Module):
             raise TypeError(f"mode must hold integer indices, got dtype {mode.dtype}")
 
         if self.event_dim == 0:
-            if event is not None and event.shape[-1] != 0:
-                raise ValueError(
-                    "event features were given but event_dim is 0; "
-                    "pass event_dim to the constructor"
-                )
+            if event is not None:
+                if not isinstance(event, Tensor):
+                    raise TypeError(
+                        f"event must be a torch.Tensor, got {type(event).__name__}"
+                    )
+                if event.shape != (*lead, 0):
+                    raise ValueError(
+                        "event features were given but event_dim is 0; "
+                        "pass event_dim to the constructor"
+                    )
             return None
 
         expected = (*lead, self.event_dim)
