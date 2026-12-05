@@ -285,23 +285,34 @@ class ExpertLibrary:
         path.parent.mkdir(parents=True, exist_ok=True)
 
         previous = dict(entries)
-        _atomic_torch_save(_encode_trajectory(trajectory), path)
-        entries[key] = {
-            "phase": phase,
-            "seed": seed,
-            "file": relative.as_posix(),
-            "n_samples": int(trajectory.t.numel()),
-            "cost": float(trajectory.cost),
-            "converged": bool(trajectory.converged),
-        }
+        # Keep the old trajectory aside until the index is safely rewritten: an
+        # overwrite replaces the file first, so a failed index write must restore
+        # it rather than leave the restored index pointing at a deleted file.
+        backup = path.with_name(path.name + ".bak")
+        if key in entries and path.exists():
+            os.replace(path, backup)
         try:
+            _atomic_torch_save(_encode_trajectory(trajectory), path)
+            entries[key] = {
+                "phase": phase,
+                "seed": seed,
+                "file": relative.as_posix(),
+                "n_samples": int(trajectory.t.numel()),
+                "cost": float(trajectory.cost),
+                "converged": bool(trajectory.converged),
+            }
             self._write_index(entries)
         except Exception:
             entries.clear()
             entries.update(previous)
             if path.exists():
                 path.unlink()
+            if backup.exists():
+                os.replace(backup, path)
             raise
+        else:
+            if backup.exists():
+                backup.unlink()
         return path
 
     def _load_index(self) -> dict[tuple[int, int], dict[str, Any]]:
@@ -362,7 +373,11 @@ class ExpertLibrary:
         self._entries = entries
 
     def _load_entry(self, entry: dict[str, Any]) -> ExpertTrajectory:
-        """Load the trajectory file referenced by one index entry."""
+        """Load the trajectory file referenced by one index entry.
+
+        Files are read with ``weights_only=False``, so only load libraries from
+        trusted directories.
+        """
         path = self.root / entry["file"]
         if not path.exists():
             raise FileNotFoundError(
