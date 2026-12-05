@@ -186,33 +186,44 @@ def _normal(seeds: Tensor, salt: int, dtype: torch.dtype) -> Tensor:
     return z.to(dtype)
 
 
+def _require_finite(name: str, value: float) -> float:
+    """Coerce ``value`` to ``float`` and reject NaN / infinity."""
+    x = float(value)
+    if not math.isfinite(x):
+        raise ValueError(f"{name} must be finite, got {value}")
+    return x
+
+
 def _validate_initial_condition(init: InitialCondition) -> None:
     """Reject initial conditions that are physically or numerically invalid."""
-    if init.altitude_m is not None and float(init.altitude_m) < 0.0:
+    if init.altitude_m is not None and _require_finite("altitude_m", init.altitude_m) < 0.0:
         raise ValueError(f"altitude_m must be >= 0, got {init.altitude_m}")
-    if init.speed_m_s is not None and float(init.speed_m_s) < 0.0:
+    if init.speed_m_s is not None and _require_finite("speed_m_s", init.speed_m_s) < 0.0:
         raise ValueError(f"speed_m_s must be >= 0, got {init.speed_m_s}")
     if init.flight_path_deg is not None:
-        gamma = float(init.flight_path_deg)
+        gamma = _require_finite("flight_path_deg", init.flight_path_deg)
         if not -90.0 <= gamma <= 90.0:
             raise ValueError(
                 f"flight_path_deg must lie in [-90, 90], got {init.flight_path_deg}"
             )
     if init.mode is not None:
         try:
-            mode = int(init.mode)
+            mode_value = float(init.mode)
         except (TypeError, ValueError) as exc:
             raise TypeError(f"invalid mode {init.mode!r}") from exc
+        if not mode_value.is_integer():
+            raise ValueError(f"mode must be an integer, got {init.mode}")
+        mode = int(mode_value)
         if not 0 <= mode < len(Mode):
             raise ValueError(f"mode must be in [0, {len(Mode) - 1}], got {mode}")
     if init.propellant_fraction is not None:
-        fraction = float(init.propellant_fraction)
+        fraction = _require_finite("propellant_fraction", init.propellant_fraction)
         if not 0.0 <= fraction <= 1.0:
             raise ValueError(
                 f"propellant_fraction must lie in [0, 1], got {init.propellant_fraction}"
             )
     if init.engines is not None:
-        engines = float(init.engines)
+        engines = _require_finite("engines", init.engines)
         if engines < 1.0 or not engines.is_integer():
             raise ValueError(f"engines must be a positive integer, got {init.engines}")
 
@@ -268,11 +279,15 @@ def _apply_initial_condition(
 
     if init.propellant_fraction is not None:
         nominal = float(vehicle.params.propellant_mass_kg)
-        m_prop = torch.full(
+        tank = torch.full(
             (n,), nominal * float(init.propellant_fraction), device=device, dtype=dtype
-        ).clamp(0.0, nominal)
-        updates["m_prop"] = m_prop
-        updates["m"] = vehicle.mass(m_prop) * params["mass_scale"]
+        )
+        mass_scale = params["mass_scale"]
+        # Mirror the nominal path: the propellant load is scaled by the mass
+        # draw (capped at the tank) while total mass scales from the same draw,
+        # so the implied dry mass stays consistent across dispersions.
+        updates["m_prop"] = (tank * mass_scale).clamp(0.0, nominal)
+        updates["m"] = vehicle.mass(tank) * mass_scale
 
     applied = replace(truth, **updates)
     synced = dict(params)

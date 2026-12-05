@@ -201,6 +201,22 @@ def test_full_propellant_fraction_matches_the_pad_mass() -> None:
     assert torch.allclose(full.m_prop, pad.m_prop)
 
 
+def test_propellant_fraction_composes_with_mass_dispersion() -> None:
+    cfg = _cfg(DispersionConfig(mass_fraction_pct=5.0))
+    episode = sample_dispersions(
+        8, key=0, cfg=cfg, init=InitialCondition(propellant_fraction=0.5)
+    )
+    scale = episode.params["mass_scale"]
+    tank = 0.5 * PROPELLANT
+
+    # Same convention as the nominal path: the load scales with the draw and is
+    # capped at the tank, while total mass scales from the same draw.
+    assert torch.allclose(episode.truth.m_prop, (tank * scale).clamp(max=PROPELLANT))
+    assert torch.allclose(episode.truth.m, (DRY_MASS + tank) * scale)
+    # The implied dry mass therefore stays consistent instead of drifting.
+    assert torch.allclose(episode.truth.m - episode.truth.m_prop, DRY_MASS * scale)
+
+
 def test_engines_is_accepted_without_changing_the_plant() -> None:
     # The propulsion model is a single aggregate engine, so engine count is
     # intent metadata only; it must not silently alter the truth state.
@@ -295,7 +311,9 @@ def test_reset_indices_still_behaves_after_an_init_reset() -> None:
     ("init", "error", "match"),
     [
         (InitialCondition(altitude_m=-1.0), ValueError, "altitude_m"),
+        (InitialCondition(altitude_m=float("nan")), ValueError, "altitude_m"),
         (InitialCondition(speed_m_s=-1.0), ValueError, "speed_m_s"),
+        (InitialCondition(speed_m_s=float("inf")), ValueError, "speed_m_s"),
         (InitialCondition(flight_path_deg=91.0), ValueError, "flight_path_deg"),
         (InitialCondition(flight_path_deg=-91.0), ValueError, "flight_path_deg"),
         (InitialCondition(propellant_fraction=-0.1), ValueError, "propellant_fraction"),
@@ -303,6 +321,7 @@ def test_reset_indices_still_behaves_after_an_init_reset() -> None:
         (InitialCondition(engines=0), ValueError, "engines"),
         (InitialCondition(engines=1.5), ValueError, "engines"),
         (InitialCondition(mode=len(Mode)), ValueError, "mode"),
+        (InitialCondition(mode=1.5), ValueError, "mode"),
     ],
 )
 def test_invalid_initial_conditions_raise(

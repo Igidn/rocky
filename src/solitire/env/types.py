@@ -213,7 +213,7 @@ class InitialCondition:
       nominal tank, in ``[0, 1]``.
     - ``engines``: requested engine count.  The plant's propulsion model is a
       single aggregate engine with no per-engine state, so this is validated
-      and recorded as intent but does not change the dynamics.
+      for interface completeness but does not change the dynamics.
 
     The condition is applied on top of the sampled dispersions, so wind,
     mass/thrust/Isp/aero multipliers and sensor seeds still vary per episode.
