@@ -77,13 +77,16 @@ def compute_gae(
     ``rewards``, ``values`` and ``dones`` share shape ``(T, ...)``; the
     recursion runs backwards over the leading time axis.  A done flag drops the
     value bootstrap at that boundary.  ``masks`` overrides that rule when
-    supplied: a value of one means the transition continues into the next step
-    (so a truncation can still bootstrap), zero means it does not.  When
-    ``masks`` is omitted it is the complement of ``dones``.
+    supplied: a value of one means the *next stored value* belongs to the same
+    episode, zero means it does not.  When ``masks`` is omitted it is the
+    complement of ``dones``.
 
-    ``last_values`` bootstraps the step after the end of the window; it defaults
-    to zeros, which is the only safe choice when the next observation value is
-    not available.
+    A continuation mask alone cannot bootstrap a truncated episode: after an
+    auto-reset the next stored value belongs to the new episode, not to the
+    state where the old one was cut.  Supply the value of that state through
+    ``last_values`` at the end of the window (or extend the window); otherwise
+    the truncation is treated like a termination.  ``last_values`` defaults to
+    zeros, the only safe choice when the next observation value is unknown.
     """
     rewards = _as_tensor("rewards", rewards)
     values = _as_tensor("values", values)
@@ -362,66 +365,6 @@ def _tree_index(
     return value
 
 
-def _tree_select(
-    old: Any,
-    new: Any,
-    done: Tensor,
-    batch: int,
-    ref1: Any = None,
-    ref2: Any = None,
-) -> Any:
-    """Take ``new`` on finished rows and keep ``old`` elsewhere, recursively."""
-    if isinstance(old, Tensor):
-        axis = _batch_axis(
-            old,
-            batch,
-            ref1 if isinstance(ref1, Tensor) else None,
-            ref2 if isinstance(ref2, Tensor) else None,
-        )
-        shape = [1] * old.dim()
-        shape[axis] = done.shape[0]
-        mask = done.reshape(shape)
-        if isinstance(new, Tensor):
-            return torch.where(mask, new, old)
-        # A fresh carry may not carry a cached value (for example held trigger
-        # logits); clearing the finished rows is the equivalent reset.
-        return torch.where(mask, torch.zeros_like(old), old)
-    if isinstance(old, dict) and isinstance(new, dict):
-        return {
-            key: _tree_select(
-                item,
-                new.get(key),
-                done,
-                batch,
-                ref1.get(key) if isinstance(ref1, dict) else None,
-                ref2.get(key) if isinstance(ref2, dict) else None,
-            )
-            for key, item in old.items()
-        }
-    if isinstance(old, (list, tuple)) and isinstance(new, (list, tuple)):
-        first = ref1 if isinstance(ref1, (list, tuple)) else [None] * len(old)
-        second = ref2 if isinstance(ref2, (list, tuple)) else [None] * len(old)
-        items = [
-            _tree_select(item, other, done, batch, a, b)
-            for item, other, a, b in zip(old, new, first, second, strict=False)
-        ]
-        return type(old)(items) if isinstance(old, tuple) else items
-    if is_dataclass(old) and not isinstance(old, type):
-        changes = {
-            field.name: _tree_select(
-                getattr(old, field.name),
-                getattr(new, field.name, None) if new is not None else None,
-                done,
-                batch,
-                getattr(ref1, field.name, None) if ref1 is not None else None,
-                getattr(ref2, field.name, None) if ref2 is not None else None,
-            )
-            for field in fields(old)
-        }
-        return replace(old, **changes)
-    return old
-
-
 def _tree_to_dtype(value: Any, dtype: torch.dtype) -> Any:
     """Cast every floating-point tensor in a nested carry to ``dtype``."""
     if isinstance(value, Tensor):
@@ -438,16 +381,6 @@ def _tree_to_dtype(value: Any, dtype: torch.dtype) -> Any:
         }
         return replace(value, **changes)
     return value
-
-
-def _stack_outputs(outputs: list[PolicyOutput]) -> PolicyOutput:
-    """Stack per-step outputs along a new leading time dimension."""
-    return PolicyOutput(
-        a_mean=torch.stack([output.a_mean for output in outputs]),
-        a_log_std=torch.stack([output.a_log_std for output in outputs]),
-        trigger_logits=torch.stack([output.trigger_logits for output in outputs]),
-        value=torch.stack([output.value for output in outputs]),
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -653,7 +586,7 @@ class PPOTrainer:
         self._validate_batch(batch)
         moved = batch.to(self.device)
         advantages, returns = self._advantages(moved, last_values)
-        advantages = self._normalise_advantages(advantages, moved.masks)
+        advantages = self._normalise_advantages(advantages)
 
         progress = self._progress()
         learning_rate = self._anneal(
@@ -698,11 +631,10 @@ class PPOTrainer:
                     entropy_coef,
                     kl_coef,
                 )
-                scaled = loss / self.grad_accum_steps
                 if self._scaler is not None:
-                    self._scaler.scale(scaled).backward()
+                    self._scaler.scale(loss).backward()
                 else:
-                    scaled.backward()
+                    loss.backward()
                 pending += 1
 
                 for name, value in metrics.as_dict().items():
@@ -710,7 +642,7 @@ class PPOTrainer:
                     counts[name] = counts.get(name, 0) + 1
 
                 if pending >= self.grad_accum_steps:
-                    grad_norm = self._optimizer_step()
+                    grad_norm = self._optimizer_step(pending)
                     pending = 0
 
                 if self.target_kl > 0.0 and metrics.approx_kl > 1.5 * self.target_kl:
@@ -720,7 +652,7 @@ class PPOTrainer:
                 break
 
         if pending:
-            grad_norm = self._optimizer_step()
+            grad_norm = self._optimizer_step(pending)
 
         self._update_count += 1
 
@@ -768,6 +700,8 @@ class PPOTrainer:
     ) -> tuple[Tensor, Tensor]:
         if batch.advantages is not None and batch.returns is not None:
             return batch.advantages, batch.returns
+        if last_values is not None:
+            last_values = last_values.to(self.device)
         advantages, returns = compute_gae(
             batch.rewards,
             batch.values,
@@ -782,13 +716,11 @@ class PPOTrainer:
         return advantages, returns
 
     @staticmethod
-    def _normalise_advantages(advantages: Tensor, masks: Tensor) -> Tensor:
-        valid = masks > 0
-        if not bool(valid.any()):
+    def _normalise_advantages(advantages: Tensor) -> Tensor:
+        if advantages.numel() == 0:
             return advantages
-        selected = advantages[valid]
-        mean = selected.mean()
-        std = selected.std(unbiased=False)
+        mean = advantages.mean()
+        std = advantages.std(unbiased=False)
         return (advantages - mean) / (std + _EPS)
 
     def _carry_references(self, n_envs: int) -> tuple[Any, Any]:
@@ -807,36 +739,86 @@ class PPOTrainer:
     def _window_outputs(
         self, actor: Any, batch: RolloutBatch, rows: Tensor, hidden: Any
     ) -> PolicyOutput:
-        """Replay the whole window for ``rows`` from the window-start carry."""
+        """Replay the whole window for ``rows`` from the window-start carry.
+
+        Episode boundaries split each row into segments.  Every segment is
+        replayed from a carry that is uniform across the rows in its batch: the
+        window-start carry for the first segment of a row, or a fresh carry for
+        a segment that starts after a reset.  Segments of equal length are
+        batched together, so a KV cache never has to be merged with one of a
+        different time length.
+        """
         obs = batch.obs.index_select(1, rows).to(dtype=self._dtype)
         actions = batch.actions.index_select(1, rows).to(dtype=self._dtype)
         triggers = batch.triggers.index_select(1, rows)
+        n_steps = batch.n_steps
+        n_rows = int(rows.numel())
 
-        if hidden is None or not self._has_boundary(batch, rows):
+        if hidden is None:
             output, _ = actor.evaluate_actions(obs, actions, triggers, hidden)
             return output
 
-        state = hidden
-        outputs: list[PolicyOutput] = []
-        for step in range(batch.n_steps):
-            if step > 0:
-                done = batch.dones[step - 1].index_select(0, rows) > 0.5
-                if bool(done.any()):
-                    fresh = actor.initial_state(rows.numel(), device=self.device)
-                    ref1, ref2 = self._reset_references(actor, rows.numel())
-                    state = _tree_select(state, fresh, done, rows.numel(), ref1, ref2)
-            output, state = actor.evaluate_actions(
-                obs[step], actions[step], triggers[step], state
-            )
-            outputs.append(output)
-        return _stack_outputs(outputs)
+        done = batch.dones.index_select(1, rows) > 0.5
+        reset_at = torch.zeros_like(done)
+        if n_steps > 1:
+            reset_at[1:] = done[:-1]
+        if not bool(reset_at.any()):
+            output, _ = actor.evaluate_actions(obs, actions, triggers, hidden)
+            return output
 
-    @staticmethod
-    def _has_boundary(batch: RolloutBatch, rows: Tensor) -> bool:
-        if batch.n_steps < 2:
-            return False
-        done = batch.dones[: batch.n_steps - 1].index_select(0, rows)
-        return bool((done > 0.5).any())
+        a_mean = obs.new_zeros(n_steps, n_rows, actions.shape[-1])
+        a_log_std = obs.new_zeros(n_steps, n_rows, actions.shape[-1])
+        trigger_logits = obs.new_zeros(n_steps, n_rows, triggers.shape[-1])
+        values = obs.new_zeros(n_steps, n_rows)
+
+        groups: dict[tuple[int, bool], list[tuple[int, int]]] = {}
+        reset_steps = reset_at.nonzero(as_tuple=False)
+        for row in range(n_rows):
+            starts = [0]
+            starts.extend(
+                int(step)
+                for step, other in reset_steps.tolist()
+                if other == row
+            )
+            starts.append(n_steps)
+            for begin, end in zip(starts[:-1], starts[1:], strict=True):
+                if end > begin:
+                    groups.setdefault((end - begin, begin == 0), []).append((row, begin))
+
+        offsets = torch.arange(n_steps, device=self.device)
+        for (length, from_hidden), segments in groups.items():
+            local_rows = torch.tensor(
+                [row for row, _ in segments], device=self.device, dtype=torch.long
+            )
+            starts = torch.tensor(
+                [begin for _, begin in segments], device=self.device, dtype=torch.long
+            )
+            time_index = starts.unsqueeze(0) + offsets[:length].unsqueeze(1)
+            row_index = local_rows.unsqueeze(0)
+
+            if from_hidden:
+                ref1, ref2 = self._reset_references(actor, n_rows)
+                state = _tree_index(hidden, local_rows, n_rows, ref1, ref2)
+            else:
+                state = actor.initial_state(len(segments), device=self.device)
+
+            output, _ = actor.evaluate_actions(
+                obs[time_index, row_index],
+                actions[time_index, row_index],
+                triggers[time_index, row_index],
+                state,
+            )
+            a_mean[time_index, row_index] = output.a_mean
+            a_log_std[time_index, row_index] = output.a_log_std
+            trigger_logits[time_index, row_index] = output.trigger_logits
+            values[time_index, row_index] = output.value
+
+        return PolicyOutput(
+            a_mean=a_mean,
+            a_log_std=a_log_std,
+            trigger_logits=trigger_logits,
+            value=values,
+        )
 
     def _reset_references(self, actor: Any, batch: int) -> tuple[Any, Any]:
         if not hasattr(actor, "initial_state"):
@@ -872,7 +854,10 @@ class PPOTrainer:
             triggers = batch.triggers.index_select(1, rows)
             old_log_probs = batch.log_probs.index_select(1, rows).float()
             old_values = batch.values.index_select(1, rows).float()
-            mask = batch.masks.index_select(1, rows).float()
+            # Every collected step is a valid sample, including terminal ones.
+            # ``batch.masks`` only describes GAE continuation and is not a loss
+            # mask: dropping terminal steps would hide terminal rewards from
+            # both the policy and the critic.
             advantage = advantages.index_select(1, rows).float()
             target = returns.index_select(1, rows).float()
 
@@ -898,7 +883,6 @@ class PPOTrainer:
                 clip=self.clip,
                 value_coef=self.value_coef,
                 entropy_coef=entropy_coef,
-                mask=mask,
                 anchor_log_probs=anchor,
                 kl_coef=kl_coef,
             )
@@ -906,7 +890,10 @@ class PPOTrainer:
 
     # -- optimiser ---------------------------------------------------------
 
-    def _optimizer_step(self) -> float:
+    def _optimizer_step(self, count: int) -> float:
+        """Average ``count`` accumulated minibatch gradients, then step."""
+        if count < 1:
+            raise ValueError(f"count must be >= 1, got {count}")
         parameters = [
             parameter
             for group in self.optimizer.param_groups
@@ -914,11 +901,14 @@ class PPOTrainer:
         ]
         if self._scaler is not None:
             self._scaler.unscale_(self.optimizer)
-            grad_norm = torch.nn.utils.clip_grad_norm_(parameters, self.max_grad_norm)
+        for parameter in parameters:
+            if parameter.grad is not None:
+                parameter.grad.div_(count)
+        grad_norm = torch.nn.utils.clip_grad_norm_(parameters, self.max_grad_norm)
+        if self._scaler is not None:
             self._scaler.step(self.optimizer)
             self._scaler.update()
         else:
-            grad_norm = torch.nn.utils.clip_grad_norm_(parameters, self.max_grad_norm)
             self.optimizer.step()
         self.optimizer.zero_grad(set_to_none=True)
         return float(grad_norm)
