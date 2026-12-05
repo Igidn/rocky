@@ -11,9 +11,10 @@ mechanisms rather than capacity.  The budget is an input projection plus
 ``8 * hidden_size**2`` parameters per layer; each trunk picks its internal
 width (MLP expansion, attention feed-forward size, GRU hidden size, Mamba inner
 width) as the integer whose exact parameter count lands closest to that
-budget.  At typical sizes the four counts agree to within a fraction of a
-percent, and the construction stays within the required ten percent band for
-any positive ``hidden_size`` and ``num_layers``.
+budget.  At the default configuration the four counts agree within about one
+percent, and the spread stays under ten percent for hidden sizes of nine and
+above; very small widths cannot hit the budget because every block has a fixed
+minimum cost.
 """
 
 from __future__ import annotations
