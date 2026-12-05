@@ -191,7 +191,8 @@ class GPSModel:
             if n is None
             else torch.zeros(int(n), dtype=torch.int64, device=device or "cpu")
         )
-        self._reset_history(int(n) if n is not None else 0, dev, dt)
+        history_n = int(n) if n is not None else int(batch or 0)
+        self._reset_history(history_n, dev, dt)
         return self
 
     def reset_indices(self, idx: Any, faults: Any = None) -> GPSModel:
@@ -271,7 +272,11 @@ class GPSModel:
         """Return the fix from ``latency`` seconds ago, per environment."""
         if self._latency_fault is None or self._hist_t is None:
             return position, velocity, valid
-        if self._hist_t.dtype != t.dtype or self._hist_t.device != t.device:
+        if (
+            self._hist_t.shape[0] != t.shape[0]
+            or self._hist_t.dtype != t.dtype
+            or self._hist_t.device != t.device
+        ):
             self._reset_history(t.shape[0], t.device, t.dtype)
         n = t.shape[0]
         rows = torch.arange(n, device=t.device)

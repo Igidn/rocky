@@ -130,24 +130,16 @@ class IMUModel:
         )
 
     def _set_faults(self, values: tuple[Tensor, Tensor, Tensor, Tensor]) -> None:
-        """Store the fault tensors, or drop them when every entry is neutral."""
+        """Store each fault tensor, dropping the ones that are neutral.
+
+        The four errors are independent: an accel-only fault must not replace
+        the configured gyro bias/scale with its neutral default.
+        """
         gyro_bias, accel_bias, gyro_scale, accel_scale = values
-        active = (
-            has_fault(gyro_bias)
-            or has_fault(accel_bias)
-            or has_fault(gyro_scale, 1.0)
-            or has_fault(accel_scale, 1.0)
-        )
-        if active:
-            self._gyro_bias_fault = gyro_bias
-            self._accel_bias_fault = accel_bias
-            self._gyro_scale_fault = gyro_scale
-            self._accel_scale_fault = accel_scale
-        else:
-            self._gyro_bias_fault = None
-            self._accel_bias_fault = None
-            self._gyro_scale_fault = None
-            self._accel_scale_fault = None
+        self._gyro_bias_fault = gyro_bias if has_fault(gyro_bias) else None
+        self._accel_bias_fault = accel_bias if has_fault(accel_bias) else None
+        self._gyro_scale_fault = gyro_scale if has_fault(gyro_scale, 1.0) else None
+        self._accel_scale_fault = accel_scale if has_fault(accel_scale, 1.0) else None
 
     def reset(
         self,
@@ -323,16 +315,26 @@ class IMUModel:
 
         gyro_noise = self._noise(seeds, self._gyro_std, 11 + salt)
         accel_noise = self._noise(seeds, self._accel_std, 101 + salt)
-        if self._gyro_scale_fault is None:
-            gyro_scale = _vec(self.cfg.gyro_scale, device, dtype)
-            gyro_bias = _vec(self.cfg.gyro_bias_rad_s, device, dtype)
-            accel_scale = _vec(self.cfg.accel_scale, device, dtype)
-            accel_bias = _vec(self.cfg.accel_bias_m_s2, device, dtype)
-        else:
-            gyro_scale = self._gyro_scale_fault
-            gyro_bias = self._gyro_bias_fault
-            accel_scale = self._accel_scale_fault
-            accel_bias = self._accel_bias_fault
+        gyro_scale = (
+            _vec(self.cfg.gyro_scale, device, dtype)
+            if self._gyro_scale_fault is None
+            else self._gyro_scale_fault
+        )
+        gyro_bias = (
+            _vec(self.cfg.gyro_bias_rad_s, device, dtype)
+            if self._gyro_bias_fault is None
+            else self._gyro_bias_fault
+        )
+        accel_scale = (
+            _vec(self.cfg.accel_scale, device, dtype)
+            if self._accel_scale_fault is None
+            else self._accel_scale_fault
+        )
+        accel_bias = (
+            _vec(self.cfg.accel_bias_m_s2, device, dtype)
+            if self._accel_bias_fault is None
+            else self._accel_bias_fault
+        )
 
         gyro = gyro_scale * truth.w + gyro_bias + gyro_noise
         accel = accel_scale * f_body + accel_bias + accel_noise

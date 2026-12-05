@@ -21,7 +21,7 @@ from solitire.plant.state import zeros_state
 from solitire.sensors.altimeter import AltimeterModel
 from solitire.sensors.baro import BaroModel
 from solitire.sensors.gps import GPSModel
-from solitire.sensors.imu import IMUModel
+from solitire.sensors.imu import IMUConfig, IMUModel
 
 DRY_MASS = 1800.0
 PROPELLANT = 18_000.0
@@ -382,3 +382,24 @@ def test_default_actuator_faults_are_a_no_op() -> None:
     )
     out = env._apply_actuator_faults(cmd)
     assert out is cmd
+
+
+def test_imu_fault_does_not_discard_the_configured_gyro_error() -> None:
+    cfg = IMUConfig(
+        gyro_bias_rad_s=[1.0, 1.0, 1.0],
+        gyro_scale=[2.0, 2.0, 2.0],
+    )
+    imu = IMUModel(cfg)
+    # Only an accelerometer fault is configured; the gyro must keep using cfg.
+    imu.reset(1, faults={"imu_accel_bias_m_s2": torch.tensor([[1.0, 1.0, 1.0]])})
+    reading = imu.sample(_state(1, w=[1.0, 1.0, 1.0]))
+    assert torch.allclose(reading.gyro[0], torch.tensor([3.0, 3.0, 3.0], dtype=torch.float64))
+
+
+def test_gps_latency_without_an_explicit_batch_still_samples() -> None:
+    gps = GPSModel()
+    gps.reset(faults={"gps_latency_s": torch.tensor([0.25])})
+    truth = _state(2, p=[1.0, 0.0, 0.0], t=0.5)
+    reading = gps.sample(truth, torch.tensor([1.0, 2.0]))
+    assert reading.position.shape == (2, 3)
+

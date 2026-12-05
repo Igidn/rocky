@@ -526,7 +526,6 @@ def sample_dispersions(
         seeds, _ACT_FIN_SCALE, faults.actuator_fin_scale, dtype, 2
     )
 
-
     pos_std = float(disp.initial_position_std_m)
     vel_std = float(disp.initial_velocity_std_m_s)
     position = torch.stack(
