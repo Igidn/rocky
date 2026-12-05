@@ -99,9 +99,9 @@ class ZEMZEVConfig:
             raise ValueError(
                 f"need 0 < tgo_min <= tgo_max, got [{self.tgo_min}, {self.tgo_max}]"
             )
-        if not 0.0 <= self.a_cmd_min <= self.a_cmd_max:
+        if not (0.0 <= self.a_cmd_min <= self.a_cmd_max) or self.a_cmd_max <= 0.0:
             raise ValueError(
-                f"need 0 <= a_cmd_min <= a_cmd_max, got "
+                f"need 0 <= a_cmd_min <= a_cmd_max and a_cmd_max > 0, got "
                 f"[{self.a_cmd_min}, {self.a_cmd_max}]"
             )
         if self.roll_limit < 0.0:
